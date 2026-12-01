@@ -287,7 +287,32 @@ __MPX_VENDOR__
       try {
         const canvas = controller.api.el;
         const view = spec && typeof spec === 'object' ? spec : {};
-        const crop = view.crop && typeof view.crop === 'object' ? view.crop : null;
+        let crop = view.crop && typeof view.crop === 'object' ? view.crop : null;
+        let region;
+        if (view.scope === 'content') {
+          const probe = window.document.createElement('canvas');
+          const w = probe.width = canvas.width, h = probe.height = canvas.height;
+          const ctx = probe.getContext('2d', { willReadFrequently: true });
+          ctx.fillStyle = '#fff';
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(canvas, 0, 0);
+          const { data } = ctx.getImageData(0, 0, w, h);
+          let l = w, t = h, r = -1, b = -1;
+          for (let y = 0, i = 0; y < h; y++) {
+            for (let x = 0; x < w; x++, i += 4) {
+              if (data[i] === 255 && data[i + 1] === 255 && data[i + 2] === 255) continue;
+              l = Math.min(l, x); t = Math.min(t, y); r = Math.max(r, x); b = y;
+            }
+          }
+          if (r < 0) return { empty: true };
+          const pad = Math.max(2, Math.ceil(Math.min(w, h) * 0.025));
+          l = Math.max(0, l - pad); t = Math.max(0, t - pad);
+          r = Math.min(w, r + 1 + pad); b = Math.min(h, b + 1 + pad);
+          if ((r - l) * (b - t) < w * h * 0.75) {
+            crop = { x: l, y: t, width: r - l, height: b - t };
+            region = { from: [l / w, t / h], to: [r / w, b / h] };
+          }
+        }
         let sx = 0;
         let sy = 0;
         let sw = canvas.width;
@@ -299,8 +324,8 @@ __MPX_VENDOR__
           sh = Math.max(1, Math.min(canvas.height - sy, Math.round(Number(crop.height) || canvas.height)));
         }
         const maxWidth = Math.max(64, Math.min(1400, Math.round(Number(view.maxWidth) || 900)));
-        const scale = Math.max(0.05, Math.min(4, maxWidth / Math.max(sw, sh)));
-        if (scale === 1 && !crop) return controller.api.snapshot('image/webp', 0.92);
+        const scale = Math.max(0.05, Math.min(4, maxWidth / (region ? Math.max(canvas.width, canvas.height) : Math.max(sw, sh))));
+        if (scale === 1 && !crop) return { png: controller.api.snapshot('image/webp', 0.92) };
         const out = window.document.createElement('canvas');
         out.width = Math.max(1, Math.round(sw * scale));
         out.height = Math.max(1, Math.round(sh * scale));
@@ -308,7 +333,7 @@ __MPX_VENDOR__
         context.fillStyle = '#ffffff';
         context.fillRect(0, 0, out.width, out.height);
         context.drawImage(canvas, sx, sy, sw, sh, 0, 0, out.width, out.height);
-        return out.toDataURL('image/webp', 0.92);
+        return { png: out.toDataURL('image/webp', 0.92), region };
       } catch (_error) {
         return null;
       }
@@ -468,11 +493,11 @@ __MPX_VENDOR__
               }).catch(() => {});
             } else if (op.type === 'render') {
               // Answer a glance or a zoom: the host decides the size, the panel renders it.
-              const png = await renderFrame(controller, op);
+              const frame = await renderFrame(controller, op);
               await fetch('/mpx/canvas/render', {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ sessionId: controller.sessionId, id: op.id, png }),
+                body: JSON.stringify({ sessionId: controller.sessionId, id: op.id, ...frame }),
               }).catch(() => {});
             } else if (op.type === 'recorder') {
               // The agent drives the same recorder the button uses; a stop ships the

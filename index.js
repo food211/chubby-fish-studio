@@ -904,7 +904,7 @@ export function apply(ctx) {
       }
       const id = typeof payload?.id === 'string' ? payload.id : ''
       const resolve = id ? pendingRenders.get(id) : undefined
-      if (resolve) resolve({ png: payload?.png })
+      if (resolve) resolve({ png: payload?.png, region: payload?.region, empty: payload?.empty })
       json(res, 200, { ok: true, matched: Boolean(resolve) })
     },
   }), 'mixbox-palette: canvas render route')
@@ -1198,6 +1198,7 @@ export function apply(ctx) {
       return undefined
     }
     const payload = await waiting
+    if (spec.scope === 'content' && payload?.empty === true) return payload
     if (!payload || typeof payload.png !== 'string' || !parseDataUrl(payload.png)) return undefined
     return payload
   }
@@ -1373,11 +1374,12 @@ export function apply(ctx) {
 
     scope.tools.register({
       name: 'canvas_glance',
-      description: 'Cheap look: the whole canvas as a thumbnail, so placement and big shapes cost a fraction of canvas_look. It also counts as having looked, so you may draw after it. Follow with canvas_zoom when a detail matters.',
+      description: 'Cheap look: the whole canvas as a thumbnail, so placement and big shapes cost a fraction of canvas_look. It also counts as having looked, so you may draw after it. Use scope: content only when outer whitespace is irrelevant; a cropped preview does not qualify as a whole-canvas look. Follow with canvas_zoom when a detail matters.',
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
+          scope: { type: 'string', enum: ['full', 'content'], description: 'Defaults to full for composition; content optionally trims outer blank space.' },
           maxWidth: {
             type: 'number',
             description: 'Longest side of the thumbnail in pixels, 160-640. Defaults to 360.',
@@ -1396,14 +1398,16 @@ export function apply(ctx) {
         const sessionId = exec?.agent?.session?.id
         if (!sessionId) return { text: CARD_TEXT.noSession }
         const maxWidth = Math.max(160, Math.min(640, Math.round(Number(args?.maxWidth) || 360)))
-        const rendered = await renderFromPanel(sessionId, { maxWidth })
+        const rendered = await renderFromPanel(sessionId, { maxWidth, scope: args?.scope })
         if (!rendered) {
           return { text: 'The panel did not paint a thumbnail back (it is closed, or still painting). Call canvas_look for the picture the host already holds, or ask the user to keep the 肥鱼画室 panel open.' }
         }
+        if (rendered.empty) return { text: 'The canvas is blank; no image returned.' }
+        const region = args?.scope === 'content' ? rendered.region : undefined
         const ref = await storeRender(rendered)
         if (!ref) return { text: CARD_TEXT.noAttachments }
         const entry = snapshots.get(sessionId)
-        lastSeen.set(sessionId, stampOf(entry))
+        if (!region) lastSeen.set(sessionId, stampOf(entry))
         const meta = entry?.meta && typeof entry.meta === 'object' ? entry.meta : {}
         const canvas = meta.canvas && typeof meta.canvas === 'object' ? meta.canvas : {}
         const width = Number(canvas.width) || 0
@@ -1414,7 +1418,9 @@ export function apply(ctx) {
           `<glance>thumbnail ${ref.width}x${ref.height} px: placement and big shapes are reliable, a fine edge or an exact colour is not; call canvas_zoom on the region that matters</glance>`,
           `<state>${compactState(meta)}</state>`,
         ]
-        if (width && ref.width) {
+        const { from, to } = region || { from: [0, 0], to: [1, 1] }
+        lines.push(`<region>from ${JSON.stringify(from)} to ${JSON.stringify(to)} (ratios on the original canvas)</region>`)
+        if (!region && width && ref.width) {
           lines.splice(2, 0, `<scale>x ${(width / ref.width).toFixed(3)}, y ${(height / ref.height).toFixed(3)} (multiply a coordinate measured on this picture by these to get canvas coordinates)</scale>`)
         }
         return { text: lines.join('\n'), image: ref }
