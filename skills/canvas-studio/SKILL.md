@@ -31,8 +31,11 @@ DSH 从 Skill 打开下列文件。独立 MCP 用 `canvas_guide` 的 `topic` 传
 | `references/selection.md` | `canvas_mask` 选区：矩形、多边形、抖动边 | 要在一小块范围内作画 |
 | `references/pitfalls.md` | 硬约束和踩过的坑（白压深、作画顺序、撤销…） | 每次开新画前扫一眼 |
 
-## 还有两把"内容型"工具
+## 图层
 
+画布是多层栈，`canvas_draw` 只落在当前层。分遍画（底色 / 上色 / 线稿）时先 `canvas_layers add` 开新层，别在同一层反复覆盖；锁定层会拒绝落笔。动作表见 `references/tools.md`。
+
+## 还有两把"内容型"工具
 DSH 通过 `canvas_tools` 加载对应组；独立 MCP 可直接调用工具。
 
 - `canvas_brushes`：引擎自己画的笔刷样张，六支笔的手感一眼对比。**开新画、选笔之前值得看一眼。**

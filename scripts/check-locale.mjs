@@ -9,6 +9,9 @@ import { ROOT, group } from './lib.mjs'
 export async function run() {
   const g = group('locale')
   const src = readFileSync(join(ROOT, 'build/runtime.js'), 'utf8')
+  // The vendored app source is part of the panel too: the layer UI and save toasts
+  // call t() from there, so stale-key detection has to see those call sites.
+  const appSrc = readFileSync(join(ROOT, 'vendor/app-src/js/app.js'), 'utf8')
 
   const dictStart = src.indexOf('    const DICT_ZH = {')
   const dictEnd = src.indexOf('\n    };', dictStart)
@@ -17,6 +20,8 @@ export async function run() {
   const dictKeys = new Set(Object.keys(dict))
   g.check(dictKeys.size > 0, 'dictionary entries', String(dictKeys.size))
 
+  const appUsed = new Set()
+  for (const match of appSrc.matchAll(/[^A-Za-z0-9_$]t\('((?:[^'\\]|\\.)*)'/g)) appUsed.add(match[1].replace(/\\(.)/g, '$1'))
   const used = new Set()
   for (const match of src.matchAll(/[^A-Za-z0-9_$]t\('((?:[^'\\]|\\.)*)'/g)) used.add(match[1].replace(/\\(.)/g, '$1'))
   // The instruction list keeps its keys in an array rather than inline calls.
@@ -27,7 +32,7 @@ export async function run() {
   }
 
   const missing = [...used].filter((key) => !dictKeys.has(key))
-  const unused = [...dictKeys].filter((key) => !used.has(key))
+  const unused = [...dictKeys].filter((key) => !used.has(key) && !appUsed.has(key))
   g.check(used.size > 0, 'keys used at call sites', String(used.size))
   g.check(missing.length === 0, 'every used key has a translation', missing.length ? missing.join(' | ') : 'none missing')
   g.check(unused.length === 0, 'no stale translations', unused.length ? unused.join(' | ') : 'none unused')

@@ -50,7 +50,9 @@ const SAMPLE_PATH = '/mpx/canvas/sample'
 const DONE_PATH = '/mpx/canvas/done'
 const RENDER_PATH = '/mpx/canvas/render'
 const RECORD_PATH = '/mpx/canvas/record'
+const LAYER_PATH = '/mpx/canvas/layer'
 const SAVE_PATH = '/mpx/canvas/save'
+const IMAGE_PATH = '/mpx/canvas/image'
 const OPEN_PATH = '/mpx/canvas/open'
 const SETTINGS_PATH = '/mpx/canvas/settings'
 const LAST_PATH = '/mpx/canvas/last'
@@ -77,7 +79,7 @@ import { polygonFill } from './polygon-fill.js'
 import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
-import { dirname, join, isAbsolute } from 'node:path'
+import { dirname, join, isAbsolute, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 // Retention for the on-disk snapshots. One file per session, overwritten in place, so
@@ -163,6 +165,7 @@ const STATE_DIR = join(HARNESS_HOME, 'canvas-state')
 const NOTES_DIR = join(HARNESS_HOME, 'canvas-notes')
 /** Recorded drawing clips land here, one webm per recording. */
 const RECORD_DIR = join(HARNESS_HOME, 'canvas-recordings')
+const EXPORT_DIR = join(HARNESS_HOME, 'canvas-exports')
 /** Panel preferences survive a restart here: the web origin (and its localStorage) does not. */
 const SETTINGS_FILE = join(HARNESS_HOME, 'canvas-settings.json')
 /** Earlier builds wrote inside the profile; read from there once so nothing is lost. */
@@ -192,6 +195,7 @@ const CANVAS_PROMPT = [
   'Look at three prices: `canvas_glance` (the whole canvas as a thumbnail — placement and big shapes), `canvas_zoom` (one rectangle in canvas fractions, enlarged — a detail for the price of the crop), `canvas_look` (full size plus brush, palette and colours — when colour or an exact edge matters, or before advising on the painting). `canvas_state` gives the same facts without a picture and is not a look.',
   'You cannot paint blind: `canvas_draw` refuses strokes until you have looked at the whole canvas this session, and again if the canvas has changed since that look (the user painted, undid, cleared, or the panel reloaded). After a refusal, look (a glance is enough), then draw — never retry it unchanged. Your own strokes and a confirmed clear let you continue painting directly.',
   '`canvas_draw` paints strokes, and also carries `smudge` plus the undo/redo/clear actions; every stroke lands in the user undo stack. Points are canvas pixels, or fractions of the canvas when every value is in 0-1 (a value a little outside, up to 1.25, still reads as a fraction and is pulled back onto the edge). Out-of-range numbers and coordinates are clamped to the nearest legal value and the reply lists what was corrected, so a stroke still paints instead of failing.',
+  '`canvas_layers` reads and changes the layer stack. `canvas_draw` always paints on the active layer; a locked layer refuses strokes until you unlock it or select another one. Layer properties (visibility, opacity, blend, lock, name, order) are not part of the undo stack — only pixels are — so say so instead of promising an undo. Add a layer before painting a new pass over finished work.',
   'Keep a call to a handful of strokes, about eight: a long or wide call that gets mangled costs the whole batch, while small calls lose only their own. A path can be the compact string "0.36,0.60 0.37,0.65", sturdier for long paths, and curves are curves — "… q cx,cy x,y" is one arc.',
   'Brush widths catch people out: circle/flat/soft paint about 1x size, watercolor/dry/splatter about 2x size, and a watercolor lays down roughly half the pigment.',
   '**Before a new painting, load the `canvas-studio` skill** (the `skill` tool): it is this studio\'s manual — the working rhythm, the craft, every stroke field and shape, recording and export, selection, the known traps, and the shared painting memory. A single touch-up stroke does not need it. Everything about the studio that is long lives there or in the reference pages it indexes; this prompt only carries the rules that must never be missed.',
@@ -422,6 +426,28 @@ async function prepareRecordingDir(wanted) {
 }
 
 /**
+ * The folder exported pictures are written to.
+ *
+ * Same rule as recordings: only an absolute path is honoured, the folder is created on
+ * demand, and anything unusable falls back to the harness default instead of losing the
+ * export. The panel sends the folder the user already picked for recordings, so one
+ * setting governs both.
+ * @param {unknown} wanted - the folder the panel asked for.
+ * @returns {Promise<string>} an existing absolute folder.
+ */
+async function prepareExportDir(wanted) {
+  const path = typeof wanted === 'string' ? wanted.trim() : ''
+  if (path && isAbsolute(path)) {
+    try {
+      await mkdir(path, { recursive: true })
+      return path
+    } catch { /* no such folder — keep the default below */ }
+  }
+  await mkdir(EXPORT_DIR, { recursive: true })
+  return EXPORT_DIR
+}
+
+/**
  * The folder to report when nothing needs creating.
  * @param {unknown} wanted - the folder the panel asked for.
  * @returns {string} an absolute folder path.
@@ -525,6 +551,8 @@ export function apply(ctx) {
   const listeners = new Map()
   /** @type {Map<string, (colors: unknown) => void>} */
   const pendingSamples = new Map()
+  /** @type {Map<string, (reply: unknown) => void>} */
+  const pendingLayers = new Map()
   /** @type {Map<string, () => void>} */
   const pendingDone = new Map()
   /** @type {Map<string, NodeJS.Timeout>} */
@@ -879,10 +907,41 @@ export function apply(ctx) {
       }
       const id = typeof payload?.id === 'string' ? payload.id : ''
       const resolve = id ? pendingDone.get(id) : undefined
-      if (resolve) resolve()
+      if (resolve) {
+        resolve({
+          applied: Number(payload?.applied) || 0,
+          failure: typeof payload?.failure === 'string' ? payload.failure : '',
+        })
+      }
       json(res, 200, { ok: true, matched: Boolean(resolve) })
     },
   }), 'mixbox-palette: canvas done route')
+
+  /**
+   * Answer one layer request.
+   *
+   * The panel owns the layer stack — it is where the pixels are — so every layer call
+   * goes down the stream and the answer comes back here: the new layer list, or the
+   * exported PNG.
+   */
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: LAYER_PATH,
+    handler: async (req, res) => {
+      if (req.method !== 'POST') { json(res, 405, { ok: false, reason: 'method' }); return }
+      let payload
+      try {
+        payload = JSON.parse((await readBody(req)).toString('utf8'))
+      } catch {
+        json(res, 400, { ok: false, reason: 'bad-json' })
+        return
+      }
+      const id = typeof payload?.id === 'string' ? payload.id : ''
+      const resolve = id ? pendingLayers.get(id) : undefined
+      if (resolve) resolve(payload?.reply)
+      json(res, 200, { ok: true, matched: Boolean(resolve) })
+    },
+  }), 'mixbox-palette: canvas layer route')
 
   /**
    * Answer one glance or zoom the panel painted out.
@@ -1015,6 +1074,46 @@ export function apply(ctx) {
       }
     },
   }), 'mixbox-palette: canvas clip save route')
+
+  /**
+   * Save a picture the panel exported (whole canvas, one layer, a snapshot).
+   *
+   * Inside the app the panel runs in a WebView, where `<a download>` is silently dropped:
+   * there is no DownloadListener and no download folder the page can reach. So the bytes
+   * come here and the host writes them next to the recordings, which also means an
+   * absolute folder in the settings applies to pictures as well.
+   */
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: IMAGE_PATH,
+    handler: async (req, res) => {
+      if (req.method !== 'POST') { json(res, 405, { ok: false, reason: 'method' }); return }
+      let payload
+      try {
+        payload = JSON.parse((await readBody(req, RECORD_BODY_BYTES)).toString('utf8'))
+      } catch {
+        json(res, 400, { ok: false, reason: 'bad-json' })
+        return
+      }
+      const parsed = parseDataUrl(typeof payload?.data === 'string' ? payload.data : '')
+      if (!parsed || !parsed.bytes.length) { json(res, 400, { ok: false, reason: 'empty-image' }); return }
+      try {
+        const dir = await prepareExportDir(payload?.dir)
+        const ext = parsed.mediaType === 'image/jpeg' ? 'jpg' : parsed.mediaType.slice('image/'.length)
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+        const base = String(payload?.name || 'canvas')
+          .replace(/\.[A-Za-z0-9]+$/, '')
+          .replace(/[^A-Za-z0-9._-]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 60) || 'canvas'
+        const file = join(dir, `${base}-${stamp}.${ext}`)
+        await writeFile(file, parsed.bytes)
+        json(res, 200, { ok: true, dir, file })
+      } catch (error) {
+        json(res, 500, { ok: false, reason: String(error && error.message || error) })
+      }
+    },
+  }), 'mixbox-palette: canvas image save route')
 
   /**
    * Show the recording folder in the user's file manager.
@@ -1157,7 +1256,10 @@ export function apply(ctx) {
       // full batch legitimately takes seconds. A client without the ack still gives
       // up early rather than stalling the tool.
       const timer = setTimeout(() => { pendingDone.delete(id); resolve(false) }, 20000)
-      pendingDone.set(id, () => { clearTimeout(timer); pendingDone.delete(id); resolve(true) })
+      // Keep the payload: the panel reports how many operations landed and, when one did
+      // not, why (a locked layer). Dropping it here would turn a refused batch into a
+      // silent "applied N strokes".
+      pendingDone.set(id, (payload) => { clearTimeout(timer); pendingDone.delete(id); resolve(payload) })
     })
     if (!dispatch(sessionId, [...ops, { type: 'flush-ack', id }])) {
       pendingDone.delete(id)
@@ -1175,6 +1277,26 @@ export function apply(ctx) {
       try { res.write(frame); delivered = true } catch { /* closed */ }
     }
     return delivered
+  }
+
+  /**
+   * Send one layer operation and wait for the panel's answer.
+   * @param {string} sessionId - target session.
+   * @param {object} op - operation fields without the transport id.
+   * @param {number} [timeoutMs] - how long to wait.
+   * @returns {Promise<unknown>} the panel's reply, or null when the panel is closed.
+   */
+  async function layerCall(sessionId, op, timeoutMs = 8000) {
+    const id = `layer-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    const pending = new Promise((resolve) => {
+      const timer = setTimeout(() => { pendingLayers.delete(id); resolve(null) }, timeoutMs)
+      pendingLayers.set(id, (reply) => { clearTimeout(timer); pendingLayers.delete(id); resolve(reply) })
+    })
+    if (!dispatch(sessionId, [{ type: 'layer', id, ...op }])) {
+      pendingLayers.delete(id)
+      return null
+    }
+    return pending
   }
 
   /**
@@ -1566,7 +1688,7 @@ export function apply(ctx) {
 
     scope.tools.register({
       name: 'canvas_state',
-      description: 'Read the user painting canvas state (size, brush, palette, colours, undo position) without sending a picture. Cheaper than canvas_glance, but it does not count as having looked — use canvas_look or canvas_glance for that.',
+      description: 'Read the user painting canvas state (size, brush, palette, colours, undo position, layer stack summary) without sending a picture. Cheaper than canvas_glance, but it does not count as having looked — use canvas_look or canvas_glance for that.',
       parameters: { type: 'object', additionalProperties: false, properties: {} },
       output: {
         schema: { type: 'object', additionalProperties: true },
@@ -1889,7 +2011,7 @@ export function apply(ctx) {
               return { text: 'Clear requested; the panel has not confirmed the new canvas. Check with canvas_glance before painting.' }
             }
             lastSeen.set(sessionId, stampOf(snapshots.get(sessionId)))
-            return { text: 'Cleared the canvas. Ready to paint.' }
+            return { text: 'Cleared the active layer. Ready to paint.' }
           }
           if (!dispatch(sessionId, [{ type: action }])) return { text: CARD_TEXT.notOpen }
           // The canvas moved under the model's feet: the next stroke needs a fresh look,
@@ -2374,6 +2496,9 @@ export function apply(ctx) {
         }
         const acked = await dispatchAndWait(sessionId, ops)
         if (acked === null) return { text: CARD_TEXT.notOpen }
+        if (acked && acked.failure === 'layer-locked') {
+          return { text: 'Not painted: the active layer is locked. Unlock it with canvas_layers (action: lock, locked: false) or select another layer, then paint again.' }
+        }
         // Its own strokes are the one change it is allowed not to look at again; a timed
         // out ack means the picture may not have reached the host yet, so look next time.
         if (acked) lastSeen.set(sessionId, stampOf(snapshots.get(sessionId)))
@@ -2436,6 +2561,97 @@ export function apply(ctx) {
         return { text: `Canvas pixels:\n${lines.join('\n')}` }
       },
     }, { when: whenToolGroupLoaded('sample') })
+
+    scope.tools.register({
+      name: 'canvas_layers',
+      description: 'Read and change the canvas layer stack. Paint always lands on the active layer; a locked layer refuses strokes. Use this to add a layer for a new pass, hide one while checking progress, lower an opacity, merge what is finished, or export one layer as PNG. Positions are bottom → top.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['list', 'add', 'select', 'delete', 'rename', 'visible', 'opacity', 'blend', 'lock', 'order', 'merge', 'duplicate', 'clear', 'export'],
+            description: 'list (default) reads the stack; the rest change it. layerId defaults to the active layer.',
+          },
+          layerId: { type: 'string', description: 'Target layer id from list.' },
+          name: { type: 'string', description: 'With add or rename: the layer name.' },
+          visible: { type: 'boolean', description: 'With visible: show or hide.' },
+          opacity: { type: 'number', description: 'With opacity: 0-1.' },
+          blend: { type: 'string', enum: ['normal', 'multiply', 'screen', 'overlay', 'add'], description: 'With blend. overlay is approximated with multiply (WebGL cannot read the target pixel).' },
+          locked: { type: 'boolean', description: 'With lock: block strokes on that layer.' },
+          index: { type: 'number', description: 'With order: target position, 0 = bottom.' },
+          path: { type: 'string', description: 'With export: optional relative path ending in .png, under the canvas export folder. Defaults to a layer-<name>-<timestamp>.png there.' },
+        },
+      },
+      output: {
+        schema: { type: 'object', additionalProperties: true },
+        render(_args, value) { return [{ type: 'text', text: value.text }] },
+      },
+      async execute(args, exec) {
+        const sessionId = exec?.agent?.session?.id
+        if (!sessionId) return { text: CARD_TEXT.noSession }
+        const action = typeof args?.action === 'string' ? args.action : 'list'
+        const op = { action }
+        if (typeof args?.layerId === 'string') op.layerId = args.layerId
+        if (typeof args?.name === 'string') op.name = args.name
+        if (typeof args?.visible === 'boolean') op.visible = args.visible
+        if (typeof args?.opacity === 'number') op.opacity = args.opacity
+        if (typeof args?.blend === 'string') op.blend = args.blend
+        if (typeof args?.locked === 'boolean') op.locked = args.locked
+        if (typeof args?.index === 'number') op.index = args.index
+
+        const reply = await layerCall(sessionId, op)
+        if (reply === null) return { text: CARD_TEXT.notOpen }
+        if (!reply || typeof reply !== 'object') return { text: 'The panel did not answer in time. Keep the canvas open and try again.' }
+        if (!reply.ok) {
+          const reason = String(reply.reason || 'unknown')
+          if (reason === 'last-layer') return { text: 'The canvas needs at least one layer.' }
+          if (reason === 'layer-locked') return { text: 'That layer is locked. Unlock it before painting on it.' }
+          return { text: `Layer action failed: ${reason}` }
+        }
+
+        if (action === 'export') {
+          if (!reply.png) return { text: 'The panel did not return a PNG.' }
+          const base64 = String(reply.png).split(',')[1] || ''
+          const safeName = String(reply.name || 'layer').replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 40) || 'layer'
+          // Same folder the panel's own export uses: one save location for pictures.
+          const wanted = typeof args?.path === 'string' ? args.path.trim().replace(/\\/g, '/') : ''
+          let file
+          if (wanted) {
+            if (isAbsolute(wanted) || wanted.split('/').includes('..')) return { text: 'The export path must stay inside the export folder, e.g. layers/sketch.png.' }
+            if (!wanted.toLowerCase().endsWith('.png')) return { text: 'The export path must end in .png.' }
+            file = join(EXPORT_DIR, wanted)
+            // join() collapses .. already; the prefix check is what actually keeps the
+            // resolved path inside the export folder.
+            if (!file.startsWith(EXPORT_DIR + sep)) return { text: 'The export path must stay inside the export folder, e.g. layers/sketch.png.' }
+            await mkdir(dirname(file), { recursive: true })
+          } else {
+            await mkdir(EXPORT_DIR, { recursive: true })
+            file = join(EXPORT_DIR, `layer-${safeName}-${Date.now()}.png`)
+          }
+          await writeFile(file, Buffer.from(base64, 'base64'))
+          return { text: `Exported the layer as PNG: ${file}` }
+        }
+
+        const layers = Array.isArray(reply.layers) ? reply.layers : []
+        const activeId = typeof reply.activeId === 'string' ? reply.activeId : ''
+        const lines = layers.map((layer) => {
+          const flags = [
+            layer.active ? 'active' : '',
+            layer.visible ? 'visible' : 'hidden',
+            `${Math.round(Number(layer.opacity) * 100)}%`,
+            layer.blend,
+            layer.locked ? 'locked' : '',
+          ].filter(Boolean).join(' · ')
+          return `${layer.index + 1}. ${layer.name} — ${flags}`
+        })
+        const activeName = (layers.find((layer) => layer.id === activeId) || {}).name || ''
+        const head = `Layers (bottom → top):\n${lines.join('\n')}`
+        const tail = activeName ? `\nActive layer: ${activeName}` : ''
+        return { text: head + tail }
+      },
+    })
 
     scope.tools.register({
       name: 'canvas_record',

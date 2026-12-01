@@ -16,6 +16,7 @@ window.__ModuleLoader__.load({
     const STROKE_GAP_MS = 200;
 
     const SAVE_ICON = __MPX_SAVE_ICON__;
+    // 小肥鱼头像：内联 128px 方形 PNG，侧栏入口和输入框胶囊共用同一份，避免运行时发请求。
     const PLUGIN_ICON = __MPX_PLUGIN_ICON__;
 
     // Visible panel text goes through the Client locale service, and nothing here reads
@@ -24,6 +25,21 @@ window.__ModuleLoader__.load({
     const NAMESPACE = PKG;
     /** zh dictionary: key = the English text, value = the Chinese text. */
     const DICT_ZH = {
+      "Layers": "图层",
+      "New layer": "新建图层",
+      "Duplicate layer": "复制图层",
+      "Merge down": "向下合并",
+      "Delete layer": "删除图层",
+      "Saved image to {path}": "已保存到 {path}",
+      "Save failed: {reason}": "保存失败：{reason}",
+      "host route unavailable": "宿主接口不可用（重启一次引擎后生效）",
+      "Click again to delete": "再点一次删除",
+      "Delete?": "再点一次",
+      "Export layer": "导出图层",
+      "Rename layer": "重命名图层",
+      "Opacity": "不透明度",
+      "Blend mode": "混合模式",
+      "Layer is locked": "这一层已锁定，先解锁再画",
       "Canvas failed to start: ": "画布启动失败：",
       "Open folder": "打开文件夹",
       "● Recording": "● 录制中",
@@ -40,7 +56,8 @@ window.__ModuleLoader__.load({
       "Settings": "设置",
       "Canvas resolution": "画布分辨率",
       "Canvas": "画布",
-      "Recording folder": "录制保存目录",
+      "Save folder": "保存位置",
+      "Clips and exported PNGs both go here.": "录像和导出的 PNG 都存到这里。",
       "Save to": "保存到",
       "Choose folder…": "选择文件夹…",
       "Default": "用默认",
@@ -55,15 +72,24 @@ window.__ModuleLoader__.load({
       "Minimum gap (s)": "最短间隔 (秒)",
       "Brush events collect in an inbox; the agent is asked to look only when a threshold is met and the gap has passed, and it is asked for a thumbnail first — a closer look is its own call. Apply per stroke: every stroke, or the pixel difference from the previous frame.": "画笔事件先进收件箱，达到任一阈值且过了冷却时间，才会让模型看一眼；看的时候先给缩略图（glance），要不要细看由模型自己决定。像素差是按 64×64 降采样后与上一帧比较得出的。",
       "Resizing resamples the painting and resets the undo history.": "调整分辨率会重新采样画面并重置撤销历史。",
+      "Resizing flattens the {n} layers into one and loses the stack; merge or export the passes first.": "调整分辨率会把 {n} 个图层压平成一层并丢掉层栈；先合并或导出各层。",
       "Apply": "应用",
-      "Default: the harness home, in canvas-recordings.": "默认：harness home 下的 canvas-recordings。",
+      "Default: the harness home, in canvas-recordings (clips) and canvas-exports (PNG).": "默认：harness home 下的 canvas-recordings（录像）和 canvas-exports（图片）。",
       "Default: ": "默认：",
       "Opening…": "打开中…",
       "Could not open the folder: ": "打开文件夹失败：",
       "the host did not answer": "宿主没有回应",
-      "This host exposes no folder picker; recordings go to the harness home.": "这个宿主没有可用的目录选择器，录制会落到默认目录。",
+      "This host exposes no folder picker; clips and PNGs go to the harness home.": "这个宿主没有可用的目录选择器，录像和图片会落到默认目录。",
       "Opening the folder picker…": "正在打开目录选择器…",
       "The folder picker failed: ": "目录选择器出错：",
+      "Choose a folder": "选择文件夹",
+      "Waiting for the system chooser… if nothing opens, the panel folder browser takes over.": "正在等系统选择器…如果没弹出来，会改用面板内的文件夹浏览。",
+      "The system chooser did not answer; clips and PNGs go to the harness home.": "系统选择器没有回应；录像和图片会用默认目录。",
+      "Use this folder": "用这个文件夹",
+      "Reading the folder…": "正在读取目录…",
+      "Could not list the folder: ": "打不开这个目录：",
+      "No subfolders.": "没有子文件夹。",
+      "Only the first folders fit here; open one to go deeper.": "目录太多，只列出前几项；点进去可以继续往下。",
       "Canvas size and settings": "画布尺寸与设置",
       "Click for live mode: the agent looks while you paint": "点击切到实时：模型会在你画的过程中自己看",
       "Live mode: the agent will look while you paint.": "实时模式：模型会在你画的过程中自己看。",
@@ -450,6 +476,9 @@ __MPX_VENDOR__
       const next = previous.then(async () => {
         let applied = 0;
         let agentMutated = false;
+        // Why the first stroke in this batch did not land, so the tool can say it instead
+        // of reporting a silent partial result (the common case: a locked layer).
+        let firstFailure = '';
         for (const op of ops) {
           if (!op || typeof op.type !== 'string') continue;
           try {
@@ -459,6 +488,7 @@ __MPX_VENDOR__
             } else if (op.type === 'stroke') {
               const result = await controller.api.stroke(op.points || [], op);
               if (result && result.ok) { applied += 1; agentMutated = true; }
+              else if (result && result.reason && !firstFailure) firstFailure = String(result.reason);
               // Space the strokes so they read as separate marks, and so the painter has
               // time to retire the finished frame: pushing two frames in one task
               // occasionally lost one, and back-to-back strokes looked like one smear.
@@ -475,6 +505,16 @@ __MPX_VENDOR__
               controller.api.clearCanvas();
               applied += 1;
               agentMutated = true;
+            } else if (op.type === 'layer') {
+              // Layer ops reuse the same request/reply channel as sample: the tool needs
+              // the resulting list (or the exported PNG), not just a success flag.
+              const reply = controller.api.layers(op);
+              await fetch('/mpx/canvas/layer', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ sessionId: controller.sessionId, id: op.id, reply }),
+              }).catch(() => {});
+              if (reply && reply.ok) { applied += 1; agentMutated = true; }
             } else if (op.type === 'sample') {
               // Answer the host's pixel probe on the channel it is waiting on.
               const colors = controller.api.sample(op.points || []);
@@ -489,7 +529,9 @@ __MPX_VENDOR__
               await fetch('/mpx/canvas/done', {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ sessionId: controller.sessionId, id: op.id }),
+                // The tool decides what to say from the count and the first reason, so a
+                // batch that landed on a locked layer does not read as a silent success.
+                body: JSON.stringify({ sessionId: controller.sessionId, id: op.id, applied, failure: firstFailure }),
               }).catch(() => {});
             } else if (op.type === 'render') {
               // Answer a glance or a zoom: the host decides the size, the panel renders it.
@@ -502,7 +544,14 @@ __MPX_VENDOR__
             } else if (op.type === 'recorder') {
               // The agent drives the same recorder the button uses; a stop ships the
               // clip to the host, which writes it to disk and hands back a path.
-              const reply = await runRecorderOp(controller, op);
+              // Always answer: a throw inside the recorder would otherwise leave the host
+              // waiting until its timeout, with nothing to show the operator.
+              let reply;
+              try {
+                reply = await runRecorderOp(controller, op);
+              } catch (error) {
+                reply = { ok: false, reason: 'the recorder failed: ' + String((error && error.message) || error) };
+              }
               await fetch('/mpx/canvas/record', {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
@@ -613,6 +662,9 @@ __MPX_VENDOR__
       bodyEl.className = 'mpx-body';
       bodyEl.tabIndex = 0;
       bodyEl.innerHTML = MARKUP;
+      // 启动卡上的图标同样是这张方形图：MARKUP 是纯字符串，src 在这里贴。
+      const loaderIcon = bodyEl.querySelector('#appLoaderIcon');
+      if (loaderIcon) loaderIcon.src = PLUGIN_ICON;
       shadow.appendChild(style);
       shadow.appendChild(bodyEl);
 
@@ -994,7 +1046,7 @@ __MPX_VENDOR__
         '</div>',
         `<p class="mpx-hint">${t('Canvas')} <b data-mpx-px></b> px</p>`,
         '<div class="mpx-divider"></div>',
-        `<p class="mpx-section">${t('Recording folder')}</p>`,
+        `<p class="mpx-section">${t('Save folder')}</p>`,
         `<div class="mpx-field mpx-field-col"><label>${t('Save to')}</label>`
           + `<div class="mpx-btn-row">`
           + `<button type="button" class="mpx-pick-btn" data-mpx-record-pick>${t('Choose folder…')}</button>`
@@ -1002,6 +1054,7 @@ __MPX_VENDOR__
           + `<button type="button" class="mpx-pick-btn" data-mpx-record-open>${t('Open folder')}</button>`
           + '</div></div>',
         '<p class="mpx-hint" data-mpx-record-dir></p>',
+        `<p class="mpx-hint">${t('Clips and exported PNGs both go here.')}</p>`,
         `<div class="mpx-field mpx-field-col"><label>${t('Export format')}</label>`
           + '<div class="mpx-seg mpx-seg-formats">'
           + `<button type="button" data-mpx-format="both">webm+mp4</button>`
@@ -1025,7 +1078,7 @@ __MPX_VENDOR__
           + '<input type="number" data-mpx-cooldown min="0" max="600" step="5"></div>',
         `<p class="mpx-hint">${t('Brush events collect in an inbox; the agent is asked to look only when a threshold is met and the gap has passed, and it is asked for a thumbnail first — a closer look is its own call. Apply per stroke: every stroke, or the pixel difference from the previous frame.')}</p>`,
         '</div>',
-        `<p class="mpx-hint">${t('Resizing resamples the painting and resets the undo history.')}</p>`,
+        `<p class="mpx-hint" data-mpx-resize-hint>${t('Resizing resamples the painting and resets the undo history.')}</p>`,
         '<div class="mpx-actions">',
         `<button type="button" data-mpx-cancel>${t('Cancel')}</button>`,
         `<button type="button" data-mpx-apply>${t('Apply')}</button>`,
@@ -1055,9 +1108,12 @@ __MPX_VENDOR__
       const recordClearBtn = modal.querySelector('[data-mpx-record-clear]');
       const recordOpenBtn = modal.querySelector('[data-mpx-record-open]');
       const recordDirOut = modal.querySelector('[data-mpx-record-dir]');
-      // The folder is chosen, never typed: the host's own picker returns a real path.
+      // The folder is chosen, never typed: the host's picker or its browse primitives
+      // always hand back a path that really exists.
       let draftRecordDir = '';
-      const recordDirDefault = t('Default: the harness home, in canvas-recordings.');
+      let folderBrowser = null;
+      let folderBrowserPicked = false;
+      const recordDirDefault = t('Default: the harness home, in canvas-recordings (clips) and canvas-exports (PNG).');
       function renderRecordDir() {
         // Show the folder that would actually open, not a prose stand-in for it.
         const fallback = (controller.settingsMeta && controller.settingsMeta.defaultDir) || '';
@@ -1079,23 +1135,161 @@ __MPX_VENDOR__
           recordOpenBtn.textContent = before;
         }
       });
+      /**
+       * In-panel folder browser, built on the host's browse primitives.
+       *
+       * `uiWorkspace.pickDirectory()` asks the host for one OS chooser, which only a
+       * host with a display can serve; a headless host, a remote client and an in-app
+       * WebView answer "needs the native capability" and instead expose
+       * `listDirectory`. The host composes exactly one of the two, so the panel falls
+       * back to those primitives — the same path the app's own workspace dialog walks —
+       * and keeps one code path for every host instead of special-casing a device.
+       * @param {object} ws - the uiWorkspace service (needs `listDirectory`).
+       * @param {string} startPath - folder to open first; empty means the host default.
+       */
+      function closeFolderBrowser() {
+        if (!folderBrowser) return;
+        folderBrowser.remove();
+        folderBrowser = null;
+      }
+
+      function openFolderBrowser(ws, startPath) {
+        closeFolderBrowser();
+        folderBrowserPicked = false;
+        const overlay = window.document.createElement('div');
+        overlay.className = 'mpx-modal';
+        overlay.innerHTML = [
+          '<div class="mpx-modal-card" role="dialog" aria-modal="true" aria-labelledby="mpx-folder-title">',
+          `<h3 id="mpx-folder-title">${t('Choose a folder')}</h3>`,
+          '<div data-mpx-folder-crumbs style="display:flex;flex-wrap:wrap;gap:4px;margin:2px 0 8px"></div>',
+          '<div data-mpx-folder-list style="display:flex;flex-direction:column;gap:2px;max-height:38vh;overflow:auto"></div>',
+          '<p class="mpx-hint" data-mpx-folder-status></p>',
+          '<div class="mpx-actions">',
+          `<button type="button" data-mpx-folder-cancel>${t('Cancel')}</button>`,
+          `<button type="button" data-mpx-folder-use>${t('Use this folder')}</button>`,
+          '</div></div>',
+        ].join('');
+        bodyEl.appendChild(overlay);
+        overlay.hidden = false;
+        folderBrowser = overlay;
+        const crumbsEl = overlay.querySelector('[data-mpx-folder-crumbs]');
+        const listEl = overlay.querySelector('[data-mpx-folder-list]');
+        const statusEl = overlay.querySelector('[data-mpx-folder-status]');
+        const useBtn = overlay.querySelector('[data-mpx-folder-use]');
+        let current = '';
+
+        const row = (text, onClick) => {
+          const el = window.document.createElement('button');
+          el.type = 'button';
+          el.className = 'mpx-pick-btn';
+          el.style.cssText = 'justify-content:flex-start;padding:4px 8px;font-size:12px';
+          el.textContent = text;
+          el.addEventListener('click', onClick);
+          return el;
+        };
+
+        const closeBrowser = () => {
+          if (folderBrowser === overlay) closeFolderBrowser();
+        };
+
+        async function load(target) {
+          statusEl.textContent = t('Reading the folder…');
+          crumbsEl.textContent = '';
+          listEl.textContent = '';
+          useBtn.disabled = true;
+          let listing;
+          try {
+            listing = await ws.listDirectory(target || undefined);
+          } catch (error) {
+            statusEl.textContent = t('Could not list the folder: ') + String((error && error.message) || error);
+            return;
+          }
+          current = (listing && listing.path) || '';
+          for (const crumb of (listing && listing.crumbs) || []) {
+            crumbsEl.appendChild(row(crumb.name || crumb.path, () => { load(crumb.path); }));
+          }
+          for (const entry of (listing && listing.entries) || []) {
+            listEl.appendChild(row(entry.name + '/', () => { load(entry.path); }));
+          }
+          if (!((listing && listing.entries) || []).length) listEl.appendChild(row(t('No subfolders.'), () => {}));
+          statusEl.textContent = listing && listing.truncated ? t('Only the first folders fit here; open one to go deeper.') : '';
+          useBtn.disabled = !current;
+        }
+
+        overlay.querySelector('[data-mpx-folder-cancel]').addEventListener('click', closeBrowser);
+        useBtn.addEventListener('click', () => {
+          if (!current) return;
+          draftRecordDir = current;
+          folderBrowserPicked = true;
+          renderRecordDir();
+          closeBrowser();
+        });
+        overlay.addEventListener('click', (event) => { if (event.target === overlay) closeBrowser(); });
+        load(startPath);
+      }
+
+      // A composed native picker can also accept the call and never answer — the app's
+      // WebView has no OS chooser behind it, so `pick` waits on a dialog nobody shows.
+      // Wait this long, then take over with the in-panel browser instead of leaving the
+      // row stuck on "opening…" for good.
+      const nativePickerWaitMs = 6000;
+      const pickFromNative = (picker) => Promise.resolve()
+        .then(() => picker.pickDirectory())
+        .then((picked) => ({ state: 'picked', picked }))
+        .catch((error) => ({ state: 'failed', error }));
+
       recordPickBtn.addEventListener('click', async () => {
         const picker = controller.ctx && controller.ctx.uiWorkspace;
-        if (!picker || typeof picker.pickDirectory !== 'function') {
-          // Say it in the row the click came from: a panel notice would sit behind this dialog.
-          recordDirOut.textContent = t('This host exposes no folder picker; recordings go to the harness home.');
+        const canBrowse = !!(picker && typeof picker.listDirectory === 'function');
+        // Say a missing picker in the row the click came from: a panel notice would sit
+        // behind this dialog.
+        if (!picker || (typeof picker.pickDirectory !== 'function' && !canBrowse)) {
+          recordDirOut.textContent = t('This host exposes no folder picker; clips and PNGs go to the harness home.');
           return;
         }
-        try {
+        if (typeof picker.pickDirectory === 'function') {
+          const pending = pickFromNative(picker);
           recordDirOut.textContent = t('Opening the folder picker…');
-          const picked = await picker.pickDirectory();
-          if (typeof picked === 'string' && picked) {
-            draftRecordDir = picked;
+          let slowness = 0;
+          const slow = window.setTimeout(() => {
+            slowness = 1;
+            recordDirOut.textContent = t('Waiting for the system chooser… if nothing opens, the panel folder browser takes over.');
+          }, 2500);
+          const answer = await Promise.race([
+            pending,
+            new Promise((resolve) => { window.setTimeout(() => resolve({ state: 'slow' }), nativePickerWaitMs); }),
+          ]);
+          window.clearTimeout(slow);
+          if (answer.state === 'picked') {
+            if (typeof answer.picked === 'string' && answer.picked) draftRecordDir = answer.picked;
+            renderRecordDir();
+            return;
           }
+          if (answer.state === 'failed' && !canBrowse) {
+            recordDirOut.textContent = t('The folder picker failed: ') + String((answer.error && answer.error.message) || answer.error);
+            return;
+          }
+          if (!canBrowse) {
+            recordDirOut.textContent = answer.state === 'slow'
+              ? t('The system chooser did not answer; clips and PNGs go to the harness home.')
+              : t('The folder picker failed: ') + String((answer.error && answer.error.message) || answer.error);
+            return;
+          }
+          // Browse now, but keep listening: a native answer that lands late and beats the
+          // operator still picks the folder, instead of making them choose twice.
           renderRecordDir();
-        } catch (error) {
-          recordDirOut.textContent = t('The folder picker failed: ') + String(error && error.message || error);
+          openFolderBrowser(picker, draftRecordDir);
+          pending.then((late) => {
+            if (late.state !== 'picked' || typeof late.picked !== 'string' || !late.picked) return;
+            if (!folderBrowser || folderBrowserPicked) return;
+            draftRecordDir = late.picked;
+            renderRecordDir();
+            closeFolderBrowser();
+          }).catch(() => {});
+          return;
         }
+        renderRecordDir();
+        openFolderBrowser(picker, draftRecordDir);
       });
       recordClearBtn.addEventListener('click', () => {
         draftRecordDir = '';
@@ -1225,7 +1419,10 @@ __MPX_VENDOR__
         refreshMode();
       }
 
-      function close() { modal.hidden = true }
+      function close() {
+        modal.hidden = true;
+        if (folderBrowser) { folderBrowser.remove(); folderBrowser = null; }
+      }
 
       function open() {
         const settings = controller.settings;
@@ -1241,6 +1438,15 @@ __MPX_VENDOR__
         draftMode = settings.mode;
         refreshDraft();
         refreshMode();
+        // Resizing rebuilds the painter from the composite, so a multi-layer document
+        // would silently collapse to one layer. Say it before Apply, not after.
+        const resizeHint = modal.querySelector('[data-mpx-resize-hint]');
+        const layerCount = api.state && api.state().layers ? api.state().layers.count : 1;
+        if (resizeHint) {
+          resizeHint.textContent = layerCount > 1
+            ? t('Resizing flattens the {n} layers into one and loses the stack; merge or export the passes first.', { n: layerCount })
+            : t('Resizing resamples the painting and resets the undo history.');
+        }
         modal.hidden = false;
         // Focus the dialog, not the first control: focusing the slider paints the
         // app's :focus-within ring on a control nobody touched.
@@ -1770,7 +1976,18 @@ __MPX_VENDOR__
           color: 'inherit', cursor: 'pointer', font: 'inherit', fontSize: '12px',
         },
       },
-      h('span', { style: { fontSize: wide ? '15px' : '16px', lineHeight: '1', flex: 'none' } }, '🐟'),
+      h('img', {
+        src: PLUGIN_ICON,
+        alt: '',
+        'aria-hidden': 'true',
+        draggable: false,
+        width: wide ? 18 : 20,
+        height: wide ? 18 : 20,
+        style: {
+          width: wide ? '18px' : '20px', height: wide ? '18px' : '20px',
+          objectFit: 'contain', display: 'block', flex: 'none', borderRadius: '4px',
+        },
+      }),
       wide ? h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
         t('Chubby fish studio')) : null);
     }

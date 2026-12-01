@@ -1,0 +1,208 @@
+/* Group spacing is deliberate: 4px within tools, 6px between modules. */
+.controls {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 6px 0;
+    border-bottom: 1px solid var(--border);
+}
+.toolbar-row, .pressure-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    width: 100%;
+}
+.tool-buttons, .history-buttons, .pressure-controls, .pressure-sens-buttons {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+.history-buttons, .pressure-sens-buttons {
+    margin-left: auto;
+    flex-shrink: 0;
+}
+.pressure-controls {
+    gap: 6px;
+    font-size: 12px;
+    color: var(--muted);
+}
+.pressure-controls .brush-preview-btn {
+    margin-right: 4px;
+}
+.brush-preview-btn, .tool-btn, .history-buttons button, .pressure-btn, .drip-toggle-btn, .pressure-sens-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--muted);
+    cursor: pointer;
+    flex-shrink: 0;
+}
+.brush-preview-btn canvas {
+    width: 22px;
+    height: 22px;
+}
+.history-buttons button {
+    font-size: 18px;
+}
+.history-buttons button:disabled {
+    opacity: .35;
+    cursor: default;
+}
+.tool-btn.active, .pressure-btn.active, .drip-toggle-btn.active, .resize-lock-btn[aria-pressed="true"] {
+    background: #345a7f;
+    border-color: #477bab;
+    color: #fff;
+}
+.resize-lock-btn[aria-pressed="false"] .lock-closed,
+.resize-lock-btn[aria-pressed="true"] .lock-open {
+    display: none;
+}
+.pressure-btn, .drip-toggle-btn {
+    font-size: 14px;
+}
+.drip-toggle-btn[hidden] {
+    display: none;
+}
+.pressure-sens-btn {
+    width: 24px;
+    height: 24px;
+}
+.pressure-sens-btn.active {
+    border-color: var(--accent);
+    background: #2c3c4d;
+}
+.pressure-sens-btn .dot {
+    display: block;
+    border-radius: 50%;
+    background: #f1f2f3;
+}
+.pressure-sens-btn .dot-xl {
+    width: 12px;
+    height: 12px;
+}
+.pressure-sens-btn .dot-lg {
+    width: 9px;
+    height: 9px;
+}
+.pressure-sens-btn .dot-md {
+    width: 7px;
+    height: 7px;
+}
+.pressure-sens-btn .dot-sm {
+    width: 4px;
+    height: 4px;
+}
+.parameter-row {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 20px;
+}
+.brush-size {
+    min-width: 0;
+}
+.parameter-label {
+    display: flex;
+    align-items: baseline;
+    gap: 3px;
+    font-size: 12px;
+}
+.parameter-label label {
+    margin-right: auto;
+    min-width: 0;
+    color: var(--text);
+    white-space: nowrap;
+}
+#brushSizeValue, #brushMixStrength, #brushSpacingValue {
+    color: var(--muted);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
+.unit {
+    color: #868b91;
+    font-size: 10px;
+}
+.custom-range-wrap {
+    position: relative;
+    width: 100%;
+    height: 16px;
+    margin-top: 2px;
+}
+.brush-size input[type="range"] {
+    position: absolute;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+}
+.custom-range {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    cursor: pointer;
+    touch-action: none;
+}
+.custom-range::before {
+    content: '';
+    width: 100%;
+    height: 3px;
+    border-radius: 2px;
+    background: linear-gradient(to right, var(--accent) var(--thumb-pos, 50%), #484c51 var(--thumb-pos, 50%));
+}
+.custom-range::after {
+    content: '';
+    position: absolute;
+    width: 9px;
+    height: 9px;
+    background: #e3e5e7;
+    border-radius: 50%;
+    top: 50%;
+    left: var(--thumb-pos, 50%);
+    transform: translate(-50%, -50%);
+}
+.custom-range.dragging::after {
+    background: var(--accent);
+    transform: translate(-50%, -50%) scale(1.2);
+}
+.custom-range-wrap:focus-within {
+    outline: 1px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 3px;
+}
+.clear {
+    padding: 4px 7px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    font-size: 11px;
+    border-radius: 4px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+@media (hover: hover) {
+    .tool-btn:hover, .brush-preview-btn:hover, .pressure-btn:hover, .pressure-sens-btn:hover, .drip-toggle-btn:hover, .clear:hover, .history-buttons button:hover:not(:disabled) {
+        background: #3a3d41;
+        color: var(--text);
+    }
+}
+@media (max-width: 360px) {
+    .parameter-row {
+        gap: 12px;
+    }
+    .parameter-label {
+        gap: 2px;
+        font-size: 11px;
+    }
+    .parameter-label label {
+        font-size: 10px;
+    }
+    .toolbar-row {
+        gap: 10px;
+    }
+}

@@ -1,0 +1,206 @@
+/* Shared neutral palette for the Photoshop panel. */
+:root {
+    --panel: #252729;
+    --surface: #2c2f32;
+    --border: #41454a;
+    --text: #e8eaed;
+    --muted: #a5aab0;
+    --accent: #579ce0;
+    /* Foreground = solid ring, background = dashed ring (swatch selection and the preview boxes share these). */
+    --ring-color: #f1f3f4;
+    --ring-width: 2px;
+    --ring-offset: 1px;
+    --scrollbar-thumb: rgba(255, 255, 255, 0.18);
+    --scrollbar-thumb-hover: rgba(255, 255, 255, 0.34);
+}
+
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    outline: none;
+}
+
+:focus {
+    outline: none;
+}
+
+/* 滚动条：透明轨道 + 细圆角滑块，替代原生的亮色宽滚动条和箭头按钮。
+   Chromium / WebKit（含 Photoshop 的 WebView）用 ::-webkit-scrollbar，Firefox 用标准属性。
+   10px 的可点区域里只画 6px 的滑块（2px 透明边框），既好看又容易抓。 */
+::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+    background: transparent;
+}
+
+::-webkit-scrollbar-button {
+    display: none;
+}
+
+::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+    background-clip: padding-box;
+    border: 2px solid transparent;
+    border-radius: 5px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background-color: var(--scrollbar-thumb-hover);
+}
+
+::-webkit-scrollbar-thumb:active {
+    background-color: var(--accent);
+}
+
+@supports (-moz-appearance: none) {
+    * {
+        scrollbar-width: thin;
+        scrollbar-color: var(--scrollbar-thumb-hover) transparent;
+    }
+}
+
+body {
+    background-color: #1e2022;
+    color: #e0e0e0;
+    padding: 0 12px 12px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-height: 100vh;
+    overflow-y: auto;
+    /* 标题行（引擎名 + 色板下拉 + 语言/缩放）一行放下至少要 460px：更窄时横向滚动，不再继续缩小 */
+    min-width: 460px;
+    /* 注意：body 不设 touch-action: none 以保留移动端页面滚动/双指缩放；
+       画布和滑条自己设 touch-action: none 屏蔽绘画/拖拽时的手势干扰 */
+}
+
+.focus-indicator {
+    width: calc(100% + 30px);
+    margin: -15px -15px 0;
+    height: 18px;
+    background-color: #282b2e;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    color: transparent;
+    overflow: hidden;
+    white-space: nowrap;
+    transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.focus-indicator.active {
+    background-color: #294c70;
+    color: #fff;
+}
+
+.container {
+    background-color: var(--panel);
+    padding: 15px;
+    max-width: 400px;
+    width: 100%;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+
+.resize-handle {
+    position: fixed;
+    top: 0;
+    width: 6px;
+    height: 100%;
+    cursor: ew-resize;
+    z-index: 500;
+    background: transparent;
+    transition: background 0.15s;
+    touch-action: none;
+}
+
+/* 扩大点击/触控热区（向容器外侧延伸 30px），视觉宽度仍 6px 不变。
+   内侧不扩展，避免触发到画布/内容区 */
+#resizeHandleLeft::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: -30px;
+    right: 0;
+}
+
+#resizeHandleRight::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    right: -30px;
+}
+
+.resize-handle.dragging {
+    background: rgba(255, 255, 255, 0.15);
+}
+
+@media (hover: hover) {
+    .resize-handle:hover {
+        background: rgba(255, 255, 255, 0.15);
+    }
+}
+
+.container.glow-left,
+.container.glow-right {
+    box-shadow: -8px 0 40px rgba(74, 158, 255, 0.85), 8px 0 40px rgba(74, 158, 255, 0.85), 0 4px 12px rgba(0, 0, 0, 0.3);
+    transition: box-shadow 0.15s;
+}
+
+.container.glow-dragging {
+    box-shadow: -8px 0 40px rgba(255, 200, 50, 0.85), 8px 0 40px rgba(255, 200, 50, 0.85), 0 4px 12px rgba(0, 0, 0, 0.3);
+    transition: box-shadow 0.15s;
+}
+
+.container {
+    transition: box-shadow 0.15s;
+}
+
+h1 {
+    text-align: center;
+    margin-bottom: 3px;
+    font-size: 18px;
+    color: #e0e0e0;
+    height: 26px;
+    line-height: 26px;
+    overflow: hidden;
+    white-space: nowrap;
+}
+
+/* 状态文本颜色（原 inline style，迁移到 class 以便 i18n 纯文本化） */
+#statusValue.status-draw {
+    color: #e8a838;
+}
+#statusValue.status-smudge {
+    color: #c87dd4;
+}
+#statusValue.status-eyedropper-fg {
+    color: #1473e6;
+}
+#statusValue.status-eyedropper-bg {
+    color: #44b556;
+}
+#statusValue.status-rect-select {
+    color: #FF9800;
+}
+
+/* Native controls remain keyboard-visible despite the legacy global reset. */
+button:focus-visible, a:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+button {
+    font-family: inherit;
+}

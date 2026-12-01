@@ -22,8 +22,12 @@ const PKG_ROOT = resolve(HERE, '..')
 const argv = process.argv.slice(2)
 const srcFlag = argv.indexOf('--src')
 const SRC = srcFlag === -1
-  ? (process.env.MPX_SRC || 'D:\\image\\2022\\同人\\mixbox-palette')
+  ? (process.env.MPX_SRC || resolve(HERE, '..', 'vendor', 'app-src'))
   : argv[srcFlag + 1]
+
+// vendor/app-src is a pre-patched copy of the upstream app sources: the patch pass
+// below must not run again on it. Pass --src to build from a pristine upstream checkout.
+const VENDORED_SRC = srcFlag === -1 && !process.env.MPX_SRC
 
 const read = (rel) => readFileSync(join(SRC, rel), 'utf8')
 const dataUri = (rel, mime = 'image/svg+xml') =>
@@ -31,6 +35,18 @@ const dataUri = (rel, mime = 'image/svg+xml') =>
 
 const problems = []
 function replaceOnce(text, find, replacement, label) {
+  if (VENDORED_SRC) {
+    // The app's save path in vendor/app-src already writes through the host route
+    // (__mpxSaveImage), so the old a.download literal this patch targeted is gone on
+    // purpose; there is nothing left to match.
+    if (label === 'studio PNG download name') return text
+    // Otherwise the patch pass is a verification pass: if an upstream file loses a
+    // patch, the build fails here instead of shipping a bundle that silently misses it.
+    const already = text.includes(replacement)
+      || (replacement.includes('\n') && text.includes(replacement.replace(/\n/g, '\r\n')))
+    if (!already) problems.push(`vendored source is missing patch: ${label}`)
+    return text
+  }
   // Sources may arrive with CRLF endings; match either, and keep the file's own
   // endings in the inserted text, so a patch never depends on how git delivered it.
   let needle = find
@@ -39,7 +55,13 @@ function replaceOnce(text, find, replacement, label) {
     needle = find.replace(/\n/g, '\r\n')
     index = text.indexOf(needle)
   }
-  if (index === -1) { problems.push(`missing patch target: ${label}`); return text }
+  if (index === -1) {
+    // A vendored source may already carry the DSH patch; treat the replacement
+    // being present as applied instead of failing the build.
+    const already = text.includes(replacement) || (replacement.includes('\n') && text.includes(replacement.replace(/\n/g, '\r\n')))
+    if (already) return text
+    problems.push(`missing patch target: ${label}`); return text
+  }
   if (text.indexOf(needle, index + needle.length) !== -1) problems.push(`ambiguous patch target: ${label}`)
   const insert = needle.includes('\r\n') ? replacement.replace(/\n/g, '\r\n') : replacement
   return text.slice(0, index) + insert + text.slice(index + needle.length)
@@ -243,10 +265,24 @@ function __mpxCurrentStrength() {
     return state.mixStrength ?? state.strength ?? null;
 }
 
+// The panel half's build tag. The host echoes the state it receives, so a stale bundle
+// (the usual cause of "the button does nothing") can be told apart from a real bug:
+// a missing tag means the page never loaded this build.
+const CLIENT_BUILD = '0.11.0+browse-2026-11-28';
+
 function __mpxState() {
     const livePainter = __mpxPainter();
+    // The layer stack the agent paints on: without this, canvas_state cannot answer
+    // "which layer am I on", and every check costs a separate canvas_layers call.
+    const activeLayer = livePainter && livePainter.getActiveLayer ? livePainter.getActiveLayer() : null;
     return {
+        build: CLIENT_BUILD,
         canvas: { width: mixCanvas.width, height: mixCanvas.height },
+        layers: livePainter && livePainter._layersReady ? {
+            count: livePainter._layers.length,
+            active: activeLayer ? activeLayer.name : '',
+            locked: Boolean(activeLayer && activeLayer.locked),
+        } : null,
         mask: __mpxMask,
         engine: currentEngine,
         tool: isRectSelectMode ? 'rectSelect' : (isEyedropperMode ? 'eyedropper' : currentTool),
@@ -329,6 +365,9 @@ function __mpxNextFrame() {
 async function __mpxStroke(points, options) {
     const livePainter = __mpxPainter();
     if (!livePainter) return { ok: false, reason: 'canvas-not-ready' };
+    // 锁定的层不接受绘制；这是「层锁」唯一的执行点，笔和涂抹都走这里。
+    const activeLayer = livePainter.getActiveLayer ? livePainter.getActiveLayer() : null;
+    if (activeLayer && activeLayer.locked) return { ok: false, reason: 'layer-locked' };
     // Tell the recorder the picture is about to change: a stroke is synchronous, so the
     // scheduler never shows it as work in progress.
     try { __mpxRecorder.poke(); } catch (_error) {}
@@ -579,10 +618,116 @@ function __mpxLoadSaved() {
     });
 }
 
+function __mpxRefreshLayerPanel() {
+    try { if (typeof renderLayerPanel === 'function') renderLayerPanel(); } catch (_error) {}
+    try { if (typeof saveCanvasToStorage === 'function') saveCanvasToStorage(); } catch (_error) {}
+}
+
+/**
+ * 图层操作。面板 UI 与 agent 工具走同一个函数，行为一致。
+ * @param {object} op - { action, layerId, name, visible, opacity, blend, locked, index }
+ */
+function __mpxLayers(op) {
+    const livePainter = __mpxPainter();
+    if (!livePainter || !livePainter._layersReady) return { ok: false, reason: 'canvas-not-ready' };
+    const action = op && typeof op.action === 'string' ? op.action : 'list';
+    const id = op && typeof op.layerId === 'string' ? op.layerId : livePainter._activeLayerId;
+    if (op && typeof op.layerId === 'string' && !livePainter._layerById(id)) {
+        return { ok: false, reason: 'no layer with that id' };
+    }
+    try {
+        if (action === 'list') {
+            return { ok: true, layers: livePainter.listLayers(), activeId: livePainter._activeLayerId };
+        }
+        if (action === 'add') {
+            const newId = livePainter.addLayer({ name: op.name });
+            // A new empty layer changes no pixels: pushing a frame here would only cut
+            // the redo chain and pretend the layer itself is undoable.
+            __mpxRefreshLayerPanel();
+            return { ok: true, id: newId, layers: livePainter.listLayers(), activeId: livePainter._activeLayerId };
+        }
+        if (action === 'select') {
+            const ok = livePainter.setActiveLayer(id);
+            __mpxRefreshLayerPanel();
+            return { ok, layers: livePainter.listLayers(), activeId: livePainter._activeLayerId };
+        }
+        if (action === 'delete') {
+            if (livePainter._layers.length <= 1) return { ok: false, reason: 'last-layer' };
+            const ok = livePainter.deleteLayer(id);
+            // deleteLayer also drops the frames that pointed at that layer, so undo can
+            // never paint its pixels onto another layer.
+            __mpxRefreshLayerPanel();
+            return { ok, layers: livePainter.listLayers(), activeId: livePainter._activeLayerId };
+        }
+        if (action === 'rename') {
+            const ok = livePainter.renameLayer(id, op.name);
+            __mpxRefreshLayerPanel();
+            return { ok, layers: livePainter.listLayers(), activeId: livePainter._activeLayerId };
+        }
+        if (action === 'visible') {
+            const ok = livePainter.setLayerVisible(id, !!op.visible);
+            // Visibility is a layer property, not a pixel change: the undo stack records
+            // pixels only, so pushing a frame here would promise an undo that restores
+            // the picture but not the property. The panel behaves the same way.
+            __mpxRefreshLayerPanel();
+            return { ok, layers: livePainter.listLayers(), activeId: livePainter._activeLayerId };
+        }
+        if (action === 'opacity') {
+            const ok = livePainter.setLayerOpacity(id, op.opacity);
+            __mpxRefreshLayerPanel();
+            return { ok, layers: livePainter.listLayers(), activeId: livePainter._activeLayerId };
+        }
+        if (action === 'blend') {
+            const ok = livePainter.setLayerBlend(id, op.blend);
+            __mpxRefreshLayerPanel();
+            return { ok, layers: livePainter.listLayers(), activeId: livePainter._activeLayerId };
+        }
+        if (action === 'lock') {
+            const ok = livePainter.setLayerLocked(id, !!op.locked);
+            __mpxRefreshLayerPanel();
+            return { ok, layers: livePainter.listLayers(), activeId: livePainter._activeLayerId };
+        }
+        if (action === 'order') {
+            const ok = livePainter.moveLayer(id, op.index);
+            // Stacking order is a layer property too: nothing to undo at the pixel level.
+            __mpxRefreshLayerPanel();
+            return { ok, layers: livePainter.listLayers(), activeId: livePainter._activeLayerId };
+        }
+        if (action === 'merge') {
+            const ok = livePainter.mergeDown(id);
+            __mpxRefreshLayerPanel();
+            return { ok, layers: livePainter.listLayers(), activeId: livePainter._activeLayerId };
+        }
+        if (action === 'duplicate') {
+            const newId = livePainter.duplicateLayer(id);
+            __mpxRefreshLayerPanel();
+            return { ok: !!newId, id: newId, layers: livePainter.listLayers(), activeId: livePainter._activeLayerId };
+        }
+        if (action === 'clear') {
+            const ok = livePainter.clearLayer(id);
+            if (ok) livePainter.pushHistoryFrame();
+            __mpxRefreshLayerPanel();
+            return { ok, layers: livePainter.listLayers(), activeId: livePainter._activeLayerId };
+        }
+        if (action === 'export') {
+            const layer = livePainter._layerById(id) || livePainter.getActiveLayer();
+            if (!layer) return { ok: false, reason: 'no-layer' };
+            const png = livePainter.toLayerDataURL(layer, 'image/png');
+            return { ok: !!png, png, name: layer.name };
+        }
+        return { ok: false, reason: 'unknown-action' };
+    } catch (error) {
+        return { ok: false, reason: String((error && error.message) || error) };
+    }
+}
+
 function __mpxClearCanvas() {
     const livePainter = __mpxPainter();
     if (!livePainter) return false;
-    livePainter.clear(CANVAS_BG);
+    // 多层时清的是当前层，且清成透明：纸白由合成底色提供，
+    // 否则一张白纸会把下面的层全盖住。
+    if (livePainter._layersReady) livePainter.clearLayer();
+    else livePainter.clear(CANVAS_BG);
     livePainter.flush();
     livePainter.pushHistoryFrame();
     return true;
@@ -936,6 +1081,7 @@ return {
     saveNow: __mpxSaveNow,
     loadSaved: __mpxLoadSaved,
     clearCanvas: __mpxClearCanvas,
+    layers: __mpxLayers,
     undo: function () { try { undo(); } catch (_error) {} },
     redo: function () { try { redo(); } catch (_error) {} },
     bounds: __mpxBounds,
@@ -1007,7 +1153,7 @@ for (const match of new Set([...css.matchAll(/url\((['"]?)\.\.\/icons\/([^'")]+)
 if (/url\(['"]?\.\.\/icons\//.test(css)) problems.push('css still references a relative icon path')
 
 // The boot splash still carries the upstream brand; the panel is its own product now.
-markup = markup.replace(/(<div class="icon">)[^<]*(<\/div>)/, '$1🐟$2')
+markup = markup.replace(/(<div class="icon">)[^<]*(<\/div>)/, '$1<img id="appLoaderIcon" alt="" width="64" height="64" style="width:64px;height:64px;display:block;border-radius:14px">$2')
 markup = markup.replace(/(<div class="title">)Mixbox Palette(<\/div>)/, '$1肥鱼画室$2')
 
 let headStyle = extractHeadStyle(appHtml)
@@ -1468,8 +1614,9 @@ css = `${css}\n${headStyle}\n${OVERRIDES}`
 const worker = read('js/history-worker.js')
 const lut = readFileSync(join(SRC, 'assets/km-lut.png')).toString('base64')
 const runtime = readFileSync(join(HERE, 'runtime.js'), 'utf8')
-// The plugin's own icon, so the composer chip shows the same mark as the sidebar.
-const pluginIcon = `data:image/svg+xml;base64,${readFileSync(join(PKG_ROOT, 'icon.svg')).toString('base64')}`
+// The plugin's own icon (a small PNG so the composer chip stays crisp), mirrored
+// here so the panel's loading screen can show it too.
+const pluginIcon = `data:image/png;base64,${readFileSync(join(PKG_ROOT, 'assets', 'plugin-icon.png')).toString('base64')}`
 
 let out = runtime
   .replace('__MPX_CSS__', JSON.stringify(css))

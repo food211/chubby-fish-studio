@@ -1,0 +1,83 @@
+
+.color-picker {
+    display: grid;
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+    gap: 3px;
+    padding: 5px;
+    margin: 6px 0 0;
+    border-radius: 5px;
+    background-color: #202224;
+}
+.color-circle {
+    width: 100%;
+    aspect-ratio: 5 / 3;
+    border: 1px solid #ffffff36;
+    border-radius: 5px;
+    position: relative;
+    cursor: pointer;
+    box-shadow: inset 0 0 0 1px #00000010;
+}
+@media (hover: hover) {
+    .color-circle:hover {
+        outline: 1px solid #e8eaed;
+        outline-offset: 1px;
+    }
+}
+.color-circle.selected-bg {
+    outline: var(--ring-width) dashed var(--ring-color);
+    outline-offset: var(--ring-offset);
+}
+.color-circle.selected-fg {
+    outline: var(--ring-width) solid var(--ring-color);
+    outline-offset: var(--ring-offset);
+}
+/* One swatch that is both foreground and background: left half solid, right half dashed. */
+.color-circle.selected-fg.selected-bg {
+    outline: none;
+}
+.color-circle.selected-fg.selected-bg::before,
+.color-circle.selected-fg.selected-bg::after {
+    content: '';
+    position: absolute;
+    /* Reach past the swatch's own 1px border by the ring offset plus the ring width. */
+    inset: calc(-1px - var(--ring-offset) - var(--ring-width));
+    border: var(--ring-width) solid var(--ring-color);
+    border-radius: calc(5px + var(--ring-offset) + var(--ring-width));
+    pointer-events: none;
+}
+.color-circle.selected-fg.selected-bg::before {
+    clip-path: inset(0 50% 0 0);
+}
+.color-circle.selected-fg.selected-bg::after {
+    border-style: dashed;
+    clip-path: inset(0 0 0 50%);
+}
+.color-name-tooltip {
+    position: absolute;
+    bottom: 100%;
+    left: 50%;
+    transform: translateX(-50%);
+    background-color: #4c4c4c;
+    color: white;
+    padding: 4px 8px;
+    border-radius: 4px;
+    font-size: 12px;
+    white-space: nowrap;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 0.2s, visibility 0.2s;
+    z-index: 10;
+    pointer-events: none;
+}
+
+@media (hover: hover) {
+    .color-circle:hover .color-name-tooltip {
+        opacity: 1;
+        visibility: visible;
+    }
+}
+
+/* Author display:flex must not override the hidden attribute. */
+.color-picker[hidden] {
+    display: none;
+}

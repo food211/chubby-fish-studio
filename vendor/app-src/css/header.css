@@ -1,0 +1,238 @@
+/* Panel header: title doubles as the engine switch. */
+.header-container {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-areas: "title palette actions";
+    align-items: center;
+    column-gap: 6px;
+    padding: 7px 0;
+    border-bottom: 1px solid var(--border);
+}
+.header-container h1 {
+    grid-area: title;
+    margin: 0;
+    height: auto;
+    line-height: 1;
+    text-align: left;
+    min-width: 0;
+}
+.engine-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 0;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    cursor: pointer;
+    font-size: 16px;
+    font-weight: 600;
+    max-width: 100%;
+}
+#engineTitle {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.brand-icon, .engine-swap {
+    flex-shrink: 0;
+}
+.engine-swap {
+    color: var(--muted);
+}
+.engine-title:disabled {
+    cursor: wait;
+    opacity: .6;
+}
+.header-actions {
+    grid-area: actions;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+.lang-btn, .zoom-btn {
+    height: 26px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    color: var(--muted);
+    background: var(--surface);
+    padding: 0 7px;
+    cursor: pointer;
+    font-size: 11px;
+}
+.lang-btn {
+    min-width: 30px;
+}
+.zoom-selector {
+    position: relative;
+}
+.zoom-btn {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+}
+.zoom-btn::after, .palette-btn::after {
+    content: '';
+    flex-shrink: 0;
+    width: 10px;
+    height: 10px;
+    background: currentColor;
+    mask-image: url('../icons/caret-down.svg');
+    -webkit-mask-image: url('../icons/caret-down.svg');
+    mask-size: contain;
+    -webkit-mask-size: contain;
+    mask-repeat: no-repeat;
+    -webkit-mask-repeat: no-repeat;
+    mask-position: center;
+    -webkit-mask-position: center;
+}
+/* Fixed width: the button shows a short palette name, so changing palettes never shifts the header. */
+.palette-selector {
+    grid-area: palette;
+    width: 132px;
+}
+.palette-btn {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    padding: 0 9px;
+    height: 26px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    color: var(--text);
+    background: var(--surface);
+    font-size: 12px;
+    cursor: pointer;
+}
+.palette-btn span {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.palette-dropdown, .zoom-dropdown {
+    position: absolute;
+    right: 0;
+    top: 100%;
+    margin-top: 5px;
+    background: #2b2d30;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 4px;
+    box-shadow: 0 8px 24px #0006;
+    width: max-content;
+    max-width: min(360px, calc(100vw - 48px));
+    z-index: 100;
+    display: none;
+}
+.palette-dropdown.show, .zoom-dropdown.show {
+    display: block;
+}
+/* The palette list spans the whole header row instead of hanging off the narrow button. */
+.palette-dropdown {
+    left: 0;
+    width: auto;
+    max-width: none;
+}
+.palette-option {
+    display: block;
+    width: 100%;
+    text-align: left;
+    border: 0;
+    background: transparent;
+    border-radius: 3px;
+    color: var(--text);
+    padding: 7px 9px;
+    cursor: pointer;
+    font-size: 12px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.4;
+}
+.palette-option.active {
+    background: #345a7f;
+    color: #fff;
+}
+.palette-option-separated {
+    margin-top: 5px;
+    border-top: 1px solid var(--border);
+    border-radius: 0 0 3px 3px;
+    padding-top: 10px;
+}
+.zoom-dropdown {
+    min-width: 74px;
+    z-index: 110;
+}
+.zoom-option {
+    padding: 6px 9px;
+    font-size: 11px;
+    color: var(--muted);
+    cursor: pointer;
+    border-radius: 3px;
+    text-align: center;
+}
+.zoom-option.active {
+    color: var(--text);
+    background: #414449;
+}
+.github-link {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    font-size: 10px;
+    margin-left: auto;
+}
+.github-link a {
+    display: inline-flex;
+    align-items: center;
+    color: #868b91;
+    text-decoration: none;
+}
+.version-link {
+    padding: 2px 0 2px 4px;
+    font-size: 10px;
+}
+.icon-github, .icon-discord {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    background: currentColor;
+    mask-size: contain;
+    mask-repeat: no-repeat;
+    mask-position: center;
+    -webkit-mask-size: contain;
+    -webkit-mask-repeat: no-repeat;
+    -webkit-mask-position: center;
+}
+.icon-github {
+    mask-image: url('../icons/github.svg');
+    -webkit-mask-image: url('../icons/github.svg');
+}
+.icon-discord {
+    mask-image: url('../icons/discord.svg');
+    -webkit-mask-image: url('../icons/discord.svg');
+}
+@media (hover: hover) {
+    .engine-title:hover, .github-link a:hover {
+        color: var(--accent);
+    }
+    .lang-btn:hover, .zoom-btn:hover, .palette-btn:hover, .palette-option:hover, .zoom-option:hover {
+        background-color: #3a3d41;
+    }
+}
+@media (max-width: 360px) {
+    .engine-title {
+        font-size: 13px;
+        gap: 5px;
+    }
+    .brand-icon {
+        width: 16px;
+        height: 16px;
+    }
+    .engine-swap {
+        width: 10px;
+    }
+}

@@ -12,6 +12,7 @@
 - **笔的参数**：大小、浓度（1–100）、湿度（0–100）、笔压（可开），混色区可手动调色。
 - **画布分辨率**：⚙ 弹窗里用滑条或数字输入，480–1000 逻辑宽（680×572 – 1417×1192 px）。它改的是**位图分辨率**，不是显示尺寸；面板永远铺满侧栏，不随窗口缩放。
 - **撤销 / 重做 / 保存 PNG / 显示缩放 / 中英切换**：面板自带。
+- **图层**：工具行的图层按钮打开抽屉。每层有自己的纹理与 FBO，绘制只落当前层；合成时按层序（底 → 顶）叠加白纸底，支持不透明度与混合模式（`overlay` 用正片叠底近似）。锁定层拒绝落笔。
 
 ## agent 这边
 
@@ -26,6 +27,7 @@
 | `canvas_tools` | **按需加载**：`canvas_brushes` / `canvas_notes` / `canvas_sample` 用 `register(def, { when })` 注册，未加载时连 schema 都不进该 step，加载后下一个 step 才可用 |
 | **`canvas-studio` 技能** | 画室的说明书：`skills/canvas-studio/SKILL.md` 只有索引和硬规则，画法/工具/参数/录制/选区/坑各一篇放 `references/`，按需读。用 `ctx.skills.register()` 注册，`modelInvocable` 和 `userInvocable` 都开 |
 | `canvas_notes` | 共享画布记忆：多篇 Markdown，先索引再按篇读 |
+| `canvas_layers` | 图层栈：list / add / select / delete / rename / visible / opacity / blend / lock / order / merge / duplicate / clear / export。下发给面板执行，返回新的层列表或导出的 PNG |
 
 落笔走的是和手画完全相同的 `drawBrush` 管线；区别只在坐标系：agent 传的是画布像素坐标。
 
@@ -110,7 +112,7 @@
 
 ## 已知限制
 
-- **一次一张画布**：一个会话一张，没有图层、没有选区、没有橡皮擦（清空是整张）。
+- **一个会话一张画布，但有图层**：新建/删除/重命名/显隐/排序/不透明度/混合模式/锁定/合并/复制/导出，面板和 `canvas_layers` 走同一套操作。没有选区、没有橡皮擦（清空作用于当前层）。
 - **撤销是单线的**：它画的和你画的混在同一条历史里，只能按顺序撤；它在落笔中途你按撤销，会让后面的帧被当作重做分支丢弃。
 - **快照是拉取的**：模型只在工具运行时才"看"，不能边画边盯；每次看画消耗一张图。
 - **只有 KM 引擎**：上游应用里基于 npm `mixbox` 的那个引擎、桌面宿主桥、更新器、公告弹窗都不在包里。
@@ -119,13 +121,20 @@
 
 ## 重新构建客户端
 
-`client.js` 是预构建产物，安装不需要构建。要重新生成需要上游绘画应用的源码（本仓库不分发）：
+`client.js` 是预构建产物，安装不需要构建。仓库自带 vendored 的上游绘画应用源码（`vendor/app-src/`，取自
+Mixbox Palette，已包含 DSH 构建补丁），可以直接离线重建：
+
+```sh
+node build/build-client.mjs
+```
+
+改绘制逻辑改 `vendor/app-src/js/`，改面板/DSH 适配层改 `build/runtime.js`、`build/build-client.mjs`；
+`client.js` 不要手改。vendored 源已含补丁，脚本不会再重复打；也可以从原样上游 checkout 构建，此时脚本
+会自行打整套补丁，上游文件结构一变就报错退出：
 
 ```sh
 node build/build-client.mjs --src <upstream checkout>
 ```
-
-脚本逐文件注入并施加受断言保护的补丁：上游文件结构一变就报错退出，不会静默产出坏包。
 
 ## 自检
 

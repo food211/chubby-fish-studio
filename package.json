@@ -1,6 +1,6 @@
 {
   "name": "chubby-fish-studio",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "type": "module",
   "description": "A pigment-mixing painting canvas for DeepSeek Harness: the agent can see it, paint on it, and read exact pixels.",
   "license": "MIT",
@@ -40,7 +40,9 @@
     "docs/brushes.png",
     "icon.svg",
     "build",
-    "skills"
+    "skills",
+    "vendor",
+    "assets"
   ],
   "dsh": {
     "bundle": {
