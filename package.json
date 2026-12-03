@@ -27,6 +27,7 @@
     "./icon": "./icon.svg"
   },
   "files": [
+    "README.en.md",
     "index.js",
     "polygon-fill.js",
     "client.js",

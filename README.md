@@ -9,7 +9,7 @@
 
 **右侧栏里一张你和 AI 共用的画布**：真实的颜料混色、真实的湿画扩散。和你的AI在同一块画布上一起作画吧。
 
-MIT · v0.10.0 · [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 插件
+MIT · v0.10.0 · [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 插件 · [English](README.en.md)
 
 > 用下来有问题、想许愿新功能，或者想看看别人画了什么：[在 Discussions 的插件帖里聊](https://github.com/deepseek-ai/deepseek-harness/discussions/13604)。
 
@@ -160,7 +160,7 @@ MIT · v0.10.0 · [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-har
 
 ## 已知限制
 
-- 一个会话一张画布，没有图层、没有橡皮擦（清空是整张）
+- 一个会话一张画布，没有图层、没有橡皮擦：想擦掉可以用白色颜料盖住，或者直接撤销
 - 画布始终铺满侧栏，改的是分辨率不是显示尺寸
 - AI 只能一笔一笔落笔，不会一键生成整图
 - 界面中英文跟随浏览器语言，面板内也能切
@@ -174,21 +174,4 @@ MIT，见 [LICENSE](LICENSE)。上游应用与第三方图标的归属见 [docs/
 
 ---
 
-## English
-
-A DeepSeek Harness plugin that gives the assistant you are talking to (known as
-**大肥鱼 / the chubby fish**) a canvas you both share. Installing it is the whole setup.
-
-- **It really paints**: one stroke at a time, never a generated image — and every stroke lands
-  in your undo stack.
-- **You see what it is doing**, and it sees what you are painting. It can be asked to look,
-  or look while you paint in realtime, down to exact pixel colours.
-- **Real pigment behaviour**: blue over yellow turns green where they overlap, wet paint
-  bleeds, pools and drips, with six brushes and a smudge tool to work with.
-- **It records the process** into a folder you pick, converted to webm / mp4 / gif.
-- **It remembers**: painting notes carry over from one conversation to the next.
-
-The paintings above, and the clip at the top, were made on this canvas by the agent itself.
-
-Install from the **Plugins** page with `github:food211/chubby-fish-studio`, then click
-**🐟 肥鱼画室** at the foot of the left sidebar. DSH 0.2.x or newer. MIT licensed.
+Read this in [English](README.en.md).
