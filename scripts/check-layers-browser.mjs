@@ -1,0 +1,247 @@
+// Run with PLAYWRIGHT_MODULE pointing to an installed playwright-core entry point.
+// BROWSER_EXE optionally selects a local Chromium or Edge executable.
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const playwright = process.env.PLAYWRIGHT_MODULE
+  ? pathToFileURL(resolve(process.env.PLAYWRIGHT_MODULE)).href
+  : 'playwright-core'
+const { chromium } = await import(playwright)
+const work = await mkdtemp(join(tmpdir(), 'cfs-layers-'))
+process.env.DSH_HOME = work
+const { apply } = await import('../index.js')
+const routes = new Map()
+const scope = {
+  tools: { register() {} }, skills: { register() {} }, systemPrompt: { section() {} },
+  get() {}, effect: fn => fn(),
+}
+let disposeHost
+function startHost() {
+  apply({
+    effect: fn => fn(), get() {}, inject: (_, fn) => fn(scope),
+    on: (event, fn) => { if (event === 'dispose') disposeHost = fn },
+    webServer: { register: ({ path, handler }) => routes.set(path, handler) },
+    logger: console,
+  })
+}
+startHost()
+
+const mountHook = '    // ------------------------------------------------------------------ views'
+const source = await readFile(new URL('../client.js', import.meta.url), 'utf8')
+assert(source.includes(mountHook))
+const client = source.replace(mountHook, `
+    window.mountTestStudio = (id, project) => {
+      mountCanvas(document.querySelector('main'), id, {}, project);
+      return CACHE;
+    };
+    window.seedTestStudio = seedFromHost;
+`)
+const server = createServer((req, res) => {
+  const route = routes.get(req.url.split('?')[0])
+  if (route) return route(req, res)
+  if (req.url === '/client.js') {
+    res.setHeader('content-type', 'text/javascript; charset=utf-8')
+    return res.end(client)
+  }
+  res.setHeader('content-type', 'text/html; charset=utf-8')
+  res.end(`<!doctype html><meta charset="utf-8"><style>body{margin:0;background:#171720}main{height:100vh}</style>
+    <main></main><script>window.__ModuleLoader__={load(m){m.factory(()=>({}))}}</script>
+    <script src="/client.js"></script>`)
+}).listen(0, '127.0.0.1')
+await new Promise(resolve => server.once('listening', resolve))
+const url = `http://127.0.0.1:${server.address().port}`
+
+let browser
+try {
+  browser = await chromium.launch({
+    executablePath: process.env.BROWSER_EXE,
+    args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
+  })
+  const page = await browser.newPage({ viewport: { width: 860, height: 820 } })
+  const errors = []
+  page.on('pageerror', error => errors.push(String(error)))
+  page.on('console', message => {
+    if (message.type() === 'error') errors.push(message.text())
+  })
+  const run = fn => page.evaluate(fn)
+  const ui = key => page.locator(`[data-layer-control="${key}"]`)
+  async function ready() {
+    await page.waitForFunction(() => document.querySelector('[data-mpx-root]')?.shadowRoot.querySelector('.app-ready'))
+  }
+  async function boot(session = 'check-layers') {
+    await page.goto(url)
+    await page.evaluate(async id => {
+      const project = await seedTestStudio(id)
+      window.studio = mountTestStudio(id, project)
+    }, session)
+    await ready()
+  }
+  const brush = (color, strength, points, options = {}) => page.evaluate(async args =>
+    await studio.api.stroke(args.points, {
+      color: args.color, strength: args.strength, size: 116, brushType: 'soft',
+      wetness: 0, drip: 'off', ...args.options,
+    }), { color, strength, points, options })
+  const state = () => run(() => studio.api.state().layers)
+  const sample = () => run(() => studio.api.sample([[170, 160]])[0].rgb)
+  const raster = (x = 170, y = 160) => page.evaluate(([x, y]) =>
+    Array.from(window._painter.readPixelRegion(x, y, 1, 1)), [x, y])
+  const edit = (action, id, value) => page.evaluate(([action, id, value]) =>
+    studio.api.layerEdit(action, id, value), [action, id, value])
+  const open = () => page.locator('.cfs-layers-trigger').click()
+
+  await boot()
+  assert.deepEqual(await sample(), [255, 255, 255])
+  assert((await brush('#1155cc', 100, [[125, 160], [220, 160]])).ok)
+  const blue = await sample()
+  assert(blue[2] > blue[0] + 50)
+  await open()
+  const bottom = (await state()).active
+  await ui('add').click()
+  const top = (await state()).active
+  assert.notEqual(bottom, top)
+  assert.deepEqual(await raster(), [0, 0, 0, 0])
+  assert((await brush('#ffdc15', 45, [[170, 160]])).ok)
+  const first = await raster()
+  const edge = await raster(190, 160)
+  assert(first[3] > 0 && first[3] < 255)
+  assert.deepEqual(first.slice(0, 3), [255, 220, 21])
+  assert(edge[3] > 0 && edge[3] < first[3])
+  assert.deepEqual(edge.slice(0, 3), first.slice(0, 3))
+  for (let index = 0; index < 3; index++) await brush('#ffdc15', 70, [[170, 160]])
+  const yellow = await raster()
+  const normal = await sample()
+  await ui('spectral').check()
+  const km = await sample()
+  assert(km[1] > km[0] && km[1] > km[2] && km.some((x, i) => Math.abs(x - normal[i]) > 6))
+  assert.deepEqual(await raster(), yellow)
+  const exported = await run(async () => {
+    const image = new Image()
+    image.src = studio.api.snapshot('image/png')
+    await image.decode()
+    const canvas = document.createElement('canvas')
+    const context = canvas.getContext('2d')
+    context.drawImage(image, -170, -160)
+    return Array.from(context.getImageData(0, 0, 1, 1).data)
+  })
+  assert.deepEqual(exported, [...km, 255])
+
+  await ui('visible-' + bottom).uncheck()
+  const onWhite = await sample()
+  const expectedWhite = yellow.slice(0, 3).map(x => Math.round(x * yellow[3] / 255 + 255 - yellow[3]))
+  assert(onWhite.every((x, i) => Math.abs(x - expectedWhite[i]) <= 1))
+  await ui('visible-' + bottom).check()
+  await ui('select-' + bottom).click()
+  const blueRaster = await raster()
+  assert.deepEqual(blueRaster, [...blue, 255])
+  await edit('opacity', bottom, 0)
+  assert.deepEqual(await sample(), onWhite)
+  await edit('opacity', bottom, 1)
+  await ui('select-' + top).click()
+  assert.deepEqual(await sample(), km)
+  assert.deepEqual(await raster(), yellow)
+  await ui('name').fill('黄釉')
+  await ui('name').press('Enter')
+  assert.equal((await state()).items.find(layer => layer.id === top).name, '黄釉')
+  await ui('lock').click()
+  assert.equal((await brush('#000000', 100, [[170, 160]])).reason, 'layer-unavailable')
+  assert.equal(await run(() => studio.api.clearCanvas()), false)
+  await ui('lock').click()
+  await ui('down').focus()
+  await ui('down').press('Enter')
+  assert.equal((await state()).items[0].id, top)
+  await ui('up').click()
+  await ui('copy').click()
+  const copy = (await state()).active
+  assert.deepEqual(await raster(), yellow)
+  await ui('delete').click()
+  assert.equal((await state()).items.length, 2)
+  await run(() => studio.api.undo())
+  assert.equal((await state()).active, copy)
+  await run(() => studio.api.redo())
+  assert.equal((await state()).items.length, 2)
+  await ui('select-' + top).dragTo(ui('select-' + bottom))
+  assert.equal((await state()).items[0].id, top)
+  await ui('up').click()
+  assert.deepEqual(await sample(), km)
+  if (process.env.LAYER_SCREENSHOT) await page.screenshot({ path: process.env.LAYER_SCREENSHOT })
+
+  const downloadPromise = page.waitForEvent('download')
+  await ui('export').click()
+  const projectFile = join(work, 'test.cfs')
+  await (await downloadPromise).saveAs(projectFile)
+  assert(await run(() => studio.api.saveNow()))
+  await page.waitForFunction(async () => {
+    const response = await fetch('/mpx/canvas/last?sessionId=check-layers')
+    return (await response.json()).project?.layers.some(layer => layer.name === '黄釉')
+  })
+  await boot()
+  assert.deepEqual(await sample(), km)
+  assert.deepEqual(await raster(), yellow)
+  await run(() => localStorage.clear())
+  const disk = join(work, 'canvas-state', 'check-layers.json')
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const data = await readFile(disk, 'utf8').catch(() => '')
+    if (data.includes('黄釉')) break
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+  assert((await readFile(disk, 'utf8')).includes('黄釉'))
+  disposeHost()
+  startHost()
+  await boot()
+  assert.deepEqual(await sample(), km)
+  assert.deepEqual(await raster(), yellow)
+  assert.equal((await state()).items.find(layer => layer.id === top).name, '黄釉')
+
+  const resized = await run(() => studio.api.resizeTo(600))
+  assert(resized.ok && resized.resized)
+  const dx = Math.round((resized.canvas.width - 680) / 2)
+  const dy = Math.round((resized.canvas.height - 572) / 2)
+  assert((await raster(170 + dx, 160 + dy)).every((value, index) => Math.abs(value - yellow[index]) <= 1))
+  await edit('select', bottom)
+  assert.deepEqual(await raster(170 + dx, 160 + dy), blueRaster)
+  await open()
+  await page.locator('.cfs-layer-actions input[type=file]').setInputFiles(projectFile)
+  await page.waitForFunction(() => studio.api.state().canvas.width === 680 && studio.api.state().layers.active > 1)
+  assert.deepEqual(await sample(), km)
+  assert.deepEqual(await raster(), yellow)
+
+  const legacy = await run(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 680
+    canvas.height = 572
+    const context = canvas.getContext('2d')
+    context.fillStyle = '#428771'
+    context.fillRect(0, 0, 680, 572)
+    return canvas.toDataURL('image/png')
+  })
+  await page.evaluate(png => localStorage.setItem('mpx:legacy:mixbox_canvas_v1', png), legacy)
+  await boot('legacy')
+  assert.equal((await state()).items.length, 1)
+  assert.deepEqual(await raster(), [66, 135, 113, 255])
+  await open()
+  await ui('add').click()
+  assert((await brush('#d03461', 40, [[170, 160], [205, 160]], { brushType: 'watercolor', wetness: 70 })).ok)
+  const wet = await raster()
+  assert(wet[3] > 0 && wet[3] < 255 && wet[0] > 195 && wet[1] < 75)
+  await ui('add').click()
+  await brush('#000000', 100, [[150, 160], [210, 160]], { tool: 'smudge' })
+  assert.deepEqual(await raster(), [0, 0, 0, 0])
+  await brush('#8e4dbd', 50, [[170, 160]], { clip: [[160, 150], [180, 150], [180, 170], [160, 170]] })
+  assert((await raster())[3] > 0)
+  assert.deepEqual(await raster(190, 160), [0, 0, 0, 0])
+  assert(await run(() => studio.api.clearCanvas()))
+  assert.deepEqual(await raster(), [0, 0, 0, 0])
+  await run(() => studio.api.undo())
+  assert((await raster())[3] > 0)
+  assert.deepEqual(errors, [])
+  console.log('WebGL layer checks passed', { blue, first, edge, yellow, normal, km, onWhite, wet })
+} finally {
+  await browser?.close()
+  disposeHost()
+  await new Promise(resolve => server.close(resolve))
+  await rm(work, { recursive: true, force: true })
+}

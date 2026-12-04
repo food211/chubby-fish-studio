@@ -158,9 +158,15 @@ Click **the ● at the bottom left of the panel** to start / stop. When it stops
 - The canvas lives in your local DSH directory and survives a DSH restart
 - Recording files sit in the folder you chose
 
+## Layers
+
+- One canvas per session. Open **Layers** to manage independent paint layers. Brushes, smudge and Clear affect the active visible, unlocked layer. Layer changes and strokes share the undo history.
+- Layers use normal compositing by default. Enable **KM mix with layers below** on a layer to mix pigment spectrally where its strokes overlap visible paint below. Both layers remain editable. The canvas, eyedropper and PNG use the same composite.
+- Sessions autosave editable layers. The layer panel also saves and opens `.cfs` projects. Use PNG to share the rendered painting.
+
 ## Known limitations
 
-- One canvas per session, no layers, no eraser: to take something back, cover it with white paint or just undo
+- To erase part of a painting, cover it with white paint or undo the stroke.
 - The canvas always fills the sidebar; you change resolution, not display size
 - The AI only lays strokes one at a time, it cannot generate a whole image at once
 - The interface follows the browser language and can also be switched inside the panel

@@ -1,0 +1,513 @@
+// Paint passes edit straight RGBA in the active texture pair. Paper is introduced
+// only by the final display pass, after all pigment layers have been combined.
+function __mpxCoverageShader(source) {
+    if (source.includes('vec3 km_mix(')) {
+        return source
+            .replace('vec3 sampleSmudgeColor(', 'vec4 sampleSmudgeColor(')
+            .replace(/vec3 (s0?) = texture\(u_canvasTexture, (uv0?)\)\.rgb;/g,
+                'vec4 $1 = texture(u_canvasTexture, $2);')
+            .replace(/colorness\((s0?)\)/g, '$1.a')
+            .replace(/col \+= (s0?) \*/g, 'col += $1.rgb *')
+            .replace(/if \(totalW < 0\.001\) return vec3\(1\.0\);[^\n]*\n\s*return col \/ totalW;/,
+                'return vec4(col / max(totalW, 0.001), totalW);')
+            .replace(/vec3 activeColor = \(u_isSmudge[\s\S]*?: u_brushColor\.rgb;/, `
+            vec4 pigment = u_isSmudge > 0.5
+                ? sampleSmudgeColor(v_canvasCoord, u_smudgeSampleRadius, u_smudgeAngle)
+                : vec4(u_brushColor.rgb, 1.0);
+            vec3 activeColor = pigment.rgb;`)
+            .replace('outColor = vec4(clamp(finalColor, 0.0, 1.0), 1.0);', `
+            float strength = u_isWatercolor > 0.5
+                ? max(0.906 * effectiveMixStrength, 0.77 * pow(0.3, 1.5))
+                : effectiveMixStrength;
+            float coverage = clamp(aBrush * pigment.a * strength, 0.0, 1.0);
+            if (coverage <= 0.0) discard;
+            float alpha = coverage + canvasColor.a * (1.0 - coverage);
+            // The existing same-layer KM result applies where pigment already
+            // exists. Newly covered area contributes the source pigment alone.
+            vec3 rgb = mix(activeColor, finalColor, canvasColor.a / alpha);
+            outColor = vec4(clamp(rgb, 0.0, 1.0), alpha);`);
+    }
+    if (source.includes('vec3 deposited = mix(canvas.rgb')) {
+        return source.replace('outColor = vec4(outRGB, 1.0);',
+            'if (canvas.a <= 0.0) discard; outColor = vec4(outRGB, canvas.a);');
+    }
+    if (source.includes('vec3 nColor = texture(u_canvas, sampleUV).rgb')) {
+        // Diffuse premultiplied color and coverage together, then store straight RGBA.
+        return source
+            .replace('vec3 nColor = texture(u_canvas, sampleUV).rgb;',
+                'vec4 nColor = texture(u_canvas, sampleUV); nColor.rgb *= nColor.a;')
+            .replace(/vec3 (gradColor|flatColor) = vec3\(0\.0\);/g, 'vec4 $1 = vec4(0.0);')
+            .replace('vec3 outRGB = myColor.rgb;', 'vec4 outPigment = vec4(myColor.rgb * myColor.a, myColor.a);')
+            .replace(/vec3 (gradAvg|flatAvg) =/g, 'vec4 $1 =')
+            .replaceAll('outRGB = mix(outRGB,', 'outPigment = mix(outPigment,')
+            .replace('outColor = vec4(outRGB, myColor.a);',
+                'outColor = vec4(outPigment.rgb / max(outPigment.a, 0.0001), outPigment.a);');
+    }
+    return source;
+}
+
+const __mpxLayerLimit = 12;
+const __mpxLayerHistoryBytes = 96 * 1024 * 1024;
+let __mpxLayerSequence = 0;
+let __mpxAgentPainting = false;
+let __mpxRestoringLayers = false;
+let __mpxOnLayers = () => {};
+const __mpxOriginalFlush = BaseWebGLPainter.prototype.flush;
+const __mpxOriginalRead = BaseWebGLPainter.prototype.readPixelRegion;
+const __mpxOriginalDispose = BaseWebGLPainter.prototype.dispose;
+const __mpxOriginalSetupTextures = BaseWebGLPainter.prototype.setupTextures;
+
+function __mpxBlankLayer() {
+    const id = ++__mpxLayerSequence;
+    return { id, name: I18N.getLang() === 'zh' ? '图层 ' + id : 'Layer ' + id,
+        visible: true, locked: false, opacity: 1, spectral: false, pixels: null };
+}
+
+function __mpxLayerState(paint) {
+    if (!paint._mpxLayers) {
+        const layer = __mpxBlankLayer();
+        paint._mpxLayers = { layers: [layer], active: layer.id, frames: [], step: -1, revision: 0 };
+    }
+    return paint._mpxLayers;
+}
+
+function __mpxCaptureLayer(paint) {
+    const state = __mpxLayerState(paint);
+    const layer = state.layers.find(({ id }) => id === state.active);
+    const { width, height } = paint.canvas;
+    const pixels = __mpxOriginalRead.call(paint, 0, 0, width, height);
+    if (layer.pixels?.every((value, index) => value === pixels[index])) return;
+    if (!layer.pixels && pixels.every(value => value === 0)) return;
+    layer.pixels = pixels;
+}
+
+function __mpxLayerInfo() {
+    const paint = __mpxPainter();
+    if (!paint?._mpxLayers) return null;
+    const { active, layers, revision } = paint._mpxLayers;
+    return { active, revision, limit: __mpxLayerLimit, items: layers.map(({ pixels, ...layer }) => layer) };
+}
+
+function __mpxCanPaint() {
+    const paint = __mpxPainter();
+    if (!paint || __mpxRestoringLayers || __mpxResizeBusy) return false;
+    const { layers, active } = __mpxLayerState(paint);
+    return layers.some((layer) => layer.id === active && layer.visible && !layer.locked);
+}
+
+function __mpxSaveLayerFrame(paint, capture) {
+    const state = __mpxLayerState(paint);
+    if (capture) __mpxCaptureLayer(paint);
+    state.frames.splice(state.step + 1);
+    state.frames.push({ active: state.active, layers: state.layers.map(layer => ({ ...layer })) });
+    const seen = new Set();
+    let bytes = 0;
+    let first = state.frames.length - 1;
+    for (; first >= 0; first--) {
+        for (const { pixels } of state.frames[first].layers) {
+            if (pixels && !seen.has(pixels)) { seen.add(pixels); bytes += pixels.byteLength; }
+        }
+        if (bytes > __mpxLayerHistoryBytes || state.frames.length - first > 50) break;
+    }
+    state.frames.splice(0, Math.min(first + 1, state.frames.length - 1));
+    state.step = state.frames.length - 1;
+    state.revision++;
+    __mpxOnLayers();
+}
+
+function __mpxRefreshLayerHistoryTip(paint) {
+    const state = __mpxLayerState(paint);
+    __mpxCaptureLayer(paint);
+    if (state.step === state.frames.length - 1 && state.step >= 0) {
+        state.frames[state.step] = { active: state.active, layers: state.layers.map(layer => ({ ...layer })) };
+    }
+}
+
+function __mpxLoadActiveLayer(paint) {
+    const state = __mpxLayerState(paint);
+    state.generation = (state.generation || 0) + 1;
+    paint.clearWetHeatmap();
+    paint.clearDepositHeatmap();
+    if (paint._dripParticles) paint._dripParticles.length = 0;
+    const { width, height } = paint.canvas;
+    const pixels = state.layers.find(layer => layer.id === state.active).pixels;
+    paint.writeFromPixels(pixels || new Uint8Array(width * height * 4), width, height);
+}
+
+function __mpxEditLayers(action, id, value) {
+    const paint = __mpxPainter();
+    if (!paint || isDrawing || __mpxAgentPainting || __mpxResizeBusy || __mpxRestoringLayers) return false;
+    const state = __mpxLayerState(paint);
+    const index = state.layers.findIndex(layer => layer.id === id);
+    const layer = state.layers[index];
+    const activeIndex = state.layers.findIndex(item => item.id === state.active);
+    if (!layer && action !== 'add') return false;
+    if (action === 'select' && state.active === id) return false;
+    if ((action === 'add' || action === 'duplicate') && state.layers.length >= __mpxLayerLimit) return false;
+    if (action === 'delete' && (state.layers.length === 1 || layer.locked)) return false;
+    if (action === 'move' && (!Number.isInteger(value) || value < 0 || value >= state.layers.length || value === index)) return false;
+    if (action === 'rename' && (typeof value !== 'string' || !value.trim() || value.trim() === layer.name)) return false;
+    if (action === 'opacity' && (!Number.isFinite(value) || value < 0 || value > 1 || value === layer.opacity)) return false;
+    const previous = state.active;
+    __mpxRefreshLayerHistoryTip(paint);
+    switch (action) {
+        case 'select': state.active = id; break;
+        case 'add': {
+            const added = __mpxBlankLayer();
+            state.layers.splice(activeIndex + 1, 0, added);
+            state.active = added.id;
+            break;
+        }
+        case 'duplicate': {
+            const added = { ...layer, id: ++__mpxLayerSequence, locked: false,
+                name: (layer.name + (I18N.getLang() === 'zh' ? ' 副本' : ' copy')).slice(0, 64) };
+            state.layers.splice(index + 1, 0, added);
+            state.active = added.id;
+            break;
+        }
+        case 'delete':
+            state.layers.splice(index, 1);
+            if (id === previous) state.active = state.layers[Math.max(0, index - 1)].id;
+            break;
+        case 'move': state.layers.splice(index, 1); state.layers.splice(value, 0, layer); break;
+        case 'rename': layer.name = value.trim().slice(0, 64); break;
+        case 'opacity': layer.opacity = value; break;
+        case 'visible': case 'locked': case 'spectral': layer[action] = !layer[action]; break;
+        default: return false;
+    }
+    if (state.active !== previous || action === 'visible' || action === 'locked') __mpxLoadActiveLayer(paint);
+    else paint.flush();
+    if (action === 'select') { state.revision++; __mpxOnLayers(); }
+    else __mpxSaveLayerFrame(paint, false);
+    updateHistoryButtons();
+    saveCanvasToStorage();
+    return true;
+}
+
+Object.assign(KMWebGLPainter.prototype, {
+    setupTextures() {
+        __mpxOriginalSetupTextures.call(this);
+        const gl = this.gl;
+        // Straight RGBA must be sampled together. Linear sampling would pull
+        // invisible RGB into smudge and diffusion samples at transparent edges.
+        for (const texture of [this.textures.canvas, this.textures.temp]) {
+            gl.bindTexture(gl.TEXTURE_2D, texture);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        }
+    },
+    pushHistoryFrame() { __mpxSaveLayerFrame(this, true); },
+    clearHistory() {
+        if (this._mpxLayers) { this._mpxLayers.frames = []; this._mpxLayers.step = -1; }
+    },
+    getHistoryLength() { return this._mpxLayers?.frames.length || 0; },
+    getHistoryStep() { return this._mpxLayers?.step ?? -1; },
+    async restoreHistoryFrame(step) {
+        const state = this._mpxLayers;
+        const frame = state?.frames[step];
+        if (!frame || isDrawing || __mpxAgentPainting || __mpxResizeBusy || __mpxRestoringLayers) return false;
+        if (step < state.step) __mpxRefreshLayerHistoryTip(this);
+        state.layers = frame.layers.map(layer => ({ ...layer }));
+        state.active = frame.active;
+        state.step = step;
+        state.revision++;
+        __mpxLoadActiveLayer(this);
+        __mpxOnLayers();
+        return true;
+    },
+    dispose() {
+        const gpu = this._mpxLayerGpu;
+        if (gpu) {
+            const gl = this.gl;
+            gpu.targets.forEach(({ framebuffer, texture }) => { gl.deleteFramebuffer(framebuffer); gl.deleteTexture(texture); });
+            gpu.cached.forEach(({ texture }) => gl.deleteTexture(texture));
+            gl.deleteProgram(gpu.program);
+        }
+        __mpxOriginalDispose.call(this);
+    },
+});
+
+function __mpxLayerGPU(paint) {
+    if (paint._mpxLayerGpu) return paint._mpxLayerGpu;
+    const gl = paint.gl;
+    const brushShader = paint._buildFragmentShader();
+    const spectral = brushShader.slice(brushShader.indexOf('const mat3 XYZ_TO_RGB'), brushShader.indexOf('void main()'));
+    const vs = paint.createShader(gl.VERTEX_SHADER, `#version 300 es
+        in vec2 a_pos;
+        void main() { gl_Position = vec4(a_pos, 0.0, 1.0); }`);
+    const fs = paint.createShader(gl.FRAGMENT_SHADER, `#version 300 es
+        precision highp float;
+        precision highp sampler3D;
+        uniform sampler3D u_lut;
+        uniform sampler2D u_below;
+        uniform sampler2D u_above;
+        uniform float u_opacity;
+        uniform bool u_spectral;
+        uniform bool u_paper;
+        out vec4 color;
+        ${spectral}
+        void main() {
+            ivec2 p = ivec2(gl_FragCoord.xy);
+            vec4 below = texelFetch(u_below, p, 0);
+            if (u_paper) {
+                color = vec4(mix(vec3(1.0), below.rgb, below.a), 1.0);
+                return;
+            }
+            vec4 above = texelFetch(u_above, p, 0);
+            // Above and below coverage partition into disjoint areas. Only the
+            // overlap mixes pigments. Opacity scales coverage, not concentration.
+            float a = above.a * u_opacity;
+            float b = below.a;
+            float alpha = a + b * (1.0 - a);
+            vec3 overlap = above.rgb;
+            if (u_spectral && a * b > 0.0 && any(notEqual(above.rgb, below.rgb)))
+                overlap = km_mix(below.rgb, above.rgb, 0.5);
+            vec3 rgb = (above.rgb * a * (1.0 - b) + below.rgb * b * (1.0 - a) + overlap * a * b) / max(alpha, 0.0001);
+            color = vec4(rgb, alpha);
+        }`);
+    if (!vs || !fs) throw new Error('Layer compositor shader compilation failed');
+    const program = paint.createProgram(vs, fs);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    if (!program) throw new Error('Layer compositor program link failed');
+    const targets = [0, 1].map(() => {
+        const texture = paint.createEmptyTexture(paint.canvas.width, paint.canvas.height);
+        const framebuffer = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+        return { texture, framebuffer };
+    });
+    const uniforms = Object.fromEntries(['below', 'above', 'lut', 'opacity', 'spectral', 'paper']
+        .map(name => [name, gl.getUniformLocation(program, 'u_' + name)]));
+    return paint._mpxLayerGpu = { program, targets, uniforms, cached: new Map() };
+}
+
+KMWebGLPainter.prototype.flush = function () {
+    if (!this._mpxLayers || !this.textures.lut) return __mpxOriginalFlush.call(this);
+    const gl = this.gl;
+    const { layers, active } = this._mpxLayers;
+    const { program, targets, uniforms, cached } = __mpxLayerGPU(this);
+    for (const [id, item] of cached) {
+        if (id === active || !layers.some(layer => layer.id === id && layer.pixels === item.pixels)) {
+            gl.deleteTexture(item.texture);
+            cached.delete(id);
+        }
+    }
+    const { width, height } = this.canvas;
+    gl.useProgram(program);
+    gl.viewport(0, 0, width, height);
+    this._disableAllVertexAttribs();
+    const pos = gl.getAttribLocation(program, 'a_pos');
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._blitBuffer);
+    gl.enableVertexAttribArray(pos);
+    gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 0, 0);
+    const bind = (unit, target, texture) => {
+        gl.activeTexture(gl.TEXTURE0 + unit);
+        gl.bindTexture(target, texture);
+    };
+    gl.uniform1i(uniforms.below, 0);
+    gl.uniform1i(uniforms.above, 1);
+    gl.uniform1i(uniforms.lut, 2);
+    bind(2, gl.TEXTURE_3D, this.textures.lut);
+    let current = 0;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, targets[current].framebuffer);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.uniform1i(uniforms.paper, 0);
+    for (const layer of layers) {
+        if (!layer.visible || !layer.opacity) continue;
+        let texture = this.textures.canvas;
+        if (layer.id !== active) {
+            if (!layer.pixels) continue;
+            if (!cached.has(layer.id)) {
+                texture = this.createEmptyTexture(width, height);
+                bind(1, gl.TEXTURE_2D, texture);
+                gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, layer.pixels);
+                gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+                cached.set(layer.id, { texture, pixels: layer.pixels });
+            }
+            texture = cached.get(layer.id).texture;
+        }
+        bind(0, gl.TEXTURE_2D, targets[current].texture);
+        bind(1, gl.TEXTURE_2D, texture);
+        current = 1 - current;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, targets[current].framebuffer);
+        gl.uniform1f(uniforms.opacity, layer.opacity);
+        gl.uniform1i(uniforms.spectral, layer.spectral);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    bind(0, gl.TEXTURE_2D, targets[current].texture);
+    gl.uniform1i(uniforms.paper, 1);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    bind(1, gl.TEXTURE_2D, null);
+    bind(0, gl.TEXTURE_2D, null);
+};
+
+KMWebGLPainter.prototype.readPixelByte = function (x, y) {
+    this.flush();
+    const gl = this.gl;
+    const pixel = new Uint8Array(4);
+    gl.readPixels(x, this.canvas.height - y - 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    return { r: pixel[0], g: pixel[1], b: pixel[2] };
+};
+
+KMWebGLPainter.prototype.toDataURL = function (type, quality) {
+    this.flush();
+    return this.canvas.toDataURL(type, quality);
+};
+
+function __mpxLayerCanvas(pixels, width, height) {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    if (pixels) canvas.getContext('2d').putImageData(new ImageData(pixels, width, height), 0, 0);
+    return canvas;
+}
+
+function __mpxResampleLayer(pixels, oldW, oldH, width, height) {
+    if (!pixels || (oldW === width && oldH === height)) return pixels;
+    const canvas = __mpxLayerCanvas(null, width, height);
+    const context = canvas.getContext('2d');
+    const scale = Math.min(1, width / oldW, height / oldH);
+    const w = Math.round(oldW * scale), h = Math.round(oldH * scale);
+    context.drawImage(__mpxLayerCanvas(pixels, oldW, oldH), Math.round((width - w) / 2),
+        Math.round((height - h) / 2), w, h);
+    return context.getImageData(0, 0, width, height).data;
+}
+
+const __mpxEncodedLayers = new WeakMap();
+const __mpxProjectKey = 'cfs_layers_v1';
+
+function __mpxEncodeLayer(pixels, width, height) {
+    if (!pixels) return null;
+    if (__mpxEncodedLayers.has(pixels)) return __mpxEncodedLayers.get(pixels);
+    // Pack straight RGB and coverage into two opaque halves of a lossless PNG.
+    // This bypasses 2D canvas premultiplication, including for alpha = 1/255.
+    const packed = new Uint8ClampedArray(width * height * 8);
+    for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+            const src = (y * width + x) * 4;
+            const rgb = (y * width * 2 + x) * 4;
+            const alpha = rgb + width * 4;
+            packed.set(pixels.subarray(src, src + 3), rgb);
+            packed[alpha] = packed[alpha + 1] = packed[alpha + 2] = pixels[src + 3];
+            packed[rgb + 3] = packed[alpha + 3] = 255;
+        }
+    }
+    const png = __mpxLayerCanvas(packed, width * 2, height).toDataURL('image/png');
+    __mpxEncodedLayers.set(pixels, png);
+    return png;
+}
+
+function __mpxProject() {
+    const paint = __mpxPainter();
+    if (!paint?._mpxLayers || __mpxRestoringLayers || __mpxResizeBusy) return null;
+    __mpxCaptureLayer(paint);
+    const { width, height } = paint.canvas;
+    const { layers, active } = paint._mpxLayers;
+    return { version: 1, width, height, active, savedAt: Date.now(),
+        layers: layers.map(({ pixels, ...layer }) => ({ ...layer, png: __mpxEncodeLayer(pixels, width, height) })) };
+}
+
+function __mpxReadLayerImage(url, width, height) {
+    return new Promise((resolve, reject) => {
+        const image = new Image();
+        image.onerror = () => reject(new Error('Invalid layer image'));
+        image.onload = () => {
+            try {
+                const context = __mpxLayerCanvas(null, width, height).getContext('2d');
+                context.drawImage(image, 0, 0, width, height);
+                resolve(context.getImageData(0, 0, width, height).data);
+            } catch (error) { reject(error); }
+        };
+        image.src = url;
+    });
+}
+
+async function __mpxDecodeProject(project, width, height) {
+    const { version, width: w, height: h, active, layers } = project;
+    if (version !== 1 || !Number.isInteger(w) || !Number.isInteger(h) ||
+        w < 1 || h < 1 || w > 4096 || h > 4096 ||
+        !Array.isArray(layers) || !layers.length || layers.length > __mpxLayerLimit ||
+        new Set(layers.map(layer => layer.id)).size !== layers.length ||
+        !layers.some(layer => layer.id === active)) throw new Error('Invalid layered project');
+    const decoded = [];
+    for (const { id, name, visible, locked, opacity, spectral, png } of layers) {
+        if (!Number.isSafeInteger(id) || id < 1 || typeof name !== 'string' ||
+            typeof visible !== 'boolean' || typeof locked !== 'boolean' || typeof spectral !== 'boolean' ||
+            !Number.isFinite(opacity) || opacity < 0 || opacity > 1 ||
+            (png !== null && !/^data:image\/png;base64,/.test(png))) throw new Error('Invalid layer');
+        let pixels = null;
+        if (png) {
+            const packed = await __mpxReadLayerImage(png, w * 2, h);
+            pixels = new Uint8ClampedArray(w * h * 4);
+            for (let y = 0; y < h; y++) {
+                for (let x = 0; x < w; x++) {
+                    const dst = (y * w + x) * 4;
+                    const rgb = (y * w * 2 + x) * 4;
+                    pixels.set(packed.subarray(rgb, rgb + 3), dst);
+                    pixels[dst + 3] = packed[rgb + w * 4];
+                }
+            }
+        }
+        decoded.push({ id, name: name.slice(0, 64), visible, locked, opacity, spectral,
+            pixels: __mpxResampleLayer(pixels, w, h, width, height) });
+    }
+    return { active, layers: decoded };
+}
+
+async function __mpxRestoreLayers(paint, hostProject) {
+    const { width, height } = paint.canvas;
+    const state = __mpxLayerState(paint);
+    __mpxRestoringLayers = true;
+    try {
+        const raw = localStorage.getItem(__mpxProjectKey);
+        const local = raw ? JSON.parse(raw) : null;
+        const project = local && (!hostProject || (local.savedAt || 0) >= (hostProject.savedAt || 0))
+            ? local : hostProject;
+        if (project) {
+            const restored = await __mpxDecodeProject(project, width, height);
+            Object.assign(state, restored);
+            __mpxLayerSequence = Math.max(__mpxLayerSequence, ...state.layers.map(layer => layer.id));
+        } else {
+            const legacy = paletteStorage.load();
+            if (legacy) state.layers[0].pixels = await __mpxReadLayerImage(legacy, width, height);
+        }
+    } catch (error) {
+        console.warn('[mpx] layered project restore failed', error);
+        alert('Could not restore the saved layer project.');
+    } finally {
+        __mpxLoadActiveLayer(paint);
+        paint.clearHistory();
+        __mpxSaveLayerFrame(paint, false);
+        updateHistoryButtons();
+        __mpxRestoringLayers = false;
+    }
+}
+
+async function __mpxImportProject(project) {
+    if (!__mpxPainter() || __mpxRestoringLayers || __mpxResizeBusy || isDrawing || __mpxAgentPainting) return false;
+    // Decode before editing any layer or asking the painter to change size.
+    __mpxRestoringLayers = true;
+    try {
+        if (!Number.isInteger(project.width) || !Number.isInteger(project.height)) throw new Error('Invalid project dimensions');
+        const logical = Math.round(project.width * RESIZE_MIN / __MPX_BASE_CANVAS.width);
+        const { width, height } = __mpxTargetPixels(logical);
+        const state = await __mpxDecodeProject(project, width, height);
+        const livePainter = __mpxPainter();
+        if (!livePainter) return false;
+        if (width !== mixCanvas.width || height !== mixCanvas.height) await _commitResize(Math.max(RESIZE_MIN, Math.min(RESIZE_MAX, logical)));
+        const paint = __mpxPainter();
+        Object.assign(__mpxLayerState(paint), state);
+        __mpxLayerSequence = Math.max(__mpxLayerSequence, ...state.layers.map(layer => layer.id));
+        __mpxLoadActiveLayer(paint);
+        __mpxSaveLayerFrame(paint, false);
+        updateHistoryButtons();
+        saveCanvasToStorage();
+        return true;
+    } finally {
+        __mpxRestoringLayers = false;
+    }
+}

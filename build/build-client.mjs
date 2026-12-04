@@ -247,6 +247,7 @@ function __mpxState() {
     const livePainter = __mpxPainter();
     return {
         canvas: { width: mixCanvas.width, height: mixCanvas.height },
+        layers: __mpxLayerInfo(),
         mask: __mpxMask,
         engine: currentEngine,
         tool: isRectSelectMode ? 'rectSelect' : (isEyedropperMode ? 'eyedropper' : currentTool),
@@ -329,6 +330,7 @@ function __mpxNextFrame() {
 async function __mpxStroke(points, options) {
     const livePainter = __mpxPainter();
     if (!livePainter) return { ok: false, reason: 'canvas-not-ready' };
+    if (isDrawing || __mpxAgentPainting || !__mpxCanPaint()) return { ok: false, reason: 'layer-unavailable' };
     // Tell the recorder the picture is about to change: a stroke is synchronous, so the
     // scheduler never shows it as work in progress.
     try { __mpxRecorder.poke(); } catch (_error) {}
@@ -418,6 +420,7 @@ async function __mpxStroke(points, options) {
     let batch = 1;
     let sinceFrame = 0;
     let releaseClip;
+    __mpxAgentPainting = true;
     try {
         if (opts.clip) releaseClip = __mpxClipFill(livePainter.gl, opts.clip);
         beginStroke(mode, color, first.x, first.y, first.pressure);
@@ -493,6 +496,7 @@ async function __mpxStroke(points, options) {
         try { livePainter._mpxDripMode = previousDripMode; livePainter._mpxDripAmount = previousDripAmount; } catch (_e) {}
         return { ok: false, reason: 'stroke-failed', message: String(error && error.message || error) };
     } finally {
+        __mpxAgentPainting = false;
         if (releaseClip) releaseClip();
     }
     currentTool = previousTool;
@@ -536,13 +540,12 @@ function __mpxSample(points) {
     return out;
 }
 
-function __mpxSaveNow() {
-    const livePainter = __mpxPainter();
-    if (!livePainter) return false;
+function __mpxSaveNow(project) {
     try {
-        const dataURL = livePainter.toDataURL('image/webp', 1.0);
-        if (!dataURL) return false;
-        paletteStorage.save(dataURL);
+        project ||= __mpxProject();
+        if (!project) return false;
+        localStorage.setItem(__mpxProjectKey, JSON.stringify(project));
+        localStorage.removeItem(paletteStorage.key);
         return true;
     } catch (error) {
         console.warn('[mpx] save failed', error);
@@ -550,41 +553,16 @@ function __mpxSaveNow() {
     }
 }
 
-function __mpxLoadSaved() {
-    return new Promise((resolve) => {
-        let dataURL = null;
-        try { dataURL = paletteStorage.load(); } catch (_error) { dataURL = null; }
-        const livePainter = __mpxPainter();
-        if (!dataURL || !livePainter) { resolve(false); return; }
-        const image = new Image();
-        image.onload = () => {
-            try {
-                const scratch = document.createElement('canvas');
-                scratch.width = mixCanvas.width;
-                scratch.height = mixCanvas.height;
-                const context = scratch.getContext('2d');
-                context.drawImage(image, 0, 0, scratch.width, scratch.height);
-                const data = context.getImageData(0, 0, scratch.width, scratch.height);
-                livePainter.writeFromPixels(data.data, scratch.width, scratch.height);
-                livePainter.flush();
-                livePainter.pushHistoryFrame();
-                resolve(true);
-            } catch (error) {
-                console.warn('[mpx] restore failed', error);
-                resolve(false);
-            }
-        };
-        image.onerror = () => resolve(false);
-        image.src = dataURL;
-    });
-}
-
 function __mpxClearCanvas() {
     const livePainter = __mpxPainter();
-    if (!livePainter) return false;
-    livePainter.clear(CANVAS_BG);
-    livePainter.flush();
+    if (!livePainter || isDrawing || __mpxAgentPainting || !__mpxCanPaint()) return false;
+    const state = __mpxLayerState(livePainter);
+    __mpxRefreshLayerHistoryTip(livePainter);
+    state.layers.find(layer => layer.id === state.active).pixels = null;
+    __mpxLoadActiveLayer(livePainter);
     livePainter.pushHistoryFrame();
+    updateHistoryButtons();
+    saveCanvasToStorage();
     return true;
 }
 
@@ -597,15 +575,8 @@ let __mpxResizePending = null;
 // Mirrors _commitResize(): RESIZE_MIN of container width maps to a 680x572 bitmap.
 const __MPX_BASE_CANVAS = { width: 680, height: 572 };
 
-// painter is an implicit global in app.js: initCanvas assigns it and no declaration
-// exists, so reading the identifier before initApp() throws ReferenceError. Resolve it
-// through a guarded read, with the global object as a fallback.
 function __mpxPainter() {
-    try {
-        return painter || null;
-    } catch (_error) {
-        return globalThis.painter || null;
-    }
+    return painter;
 }
 
 function __mpxBounds() {
@@ -628,23 +599,12 @@ async function __mpxResizeTo(width) {
     }
     const livePainter = __mpxPainter();
     if (!livePainter) return { ok: false, reason: 'canvas-not-ready' };
+    if (isDrawing || __mpxAgentPainting || __mpxRestoringLayers) return { ok: false, reason: 'canvas-busy' };
+    __mpxSaveNow();
     __mpxResizeBusy = true;
     try {
-        // An untouched canvas has nothing to preserve: the app's readback of an
-        // un-rendered framebuffer is black, so resample-then-clear is the honest path.
-        const untouched = typeof livePainter.getHistoryLength === 'function'
-            && livePainter.getHistoryLength() <= 1;
-        try { livePainter.flush(); } catch (_error) {}
         await _commitResize(target);
         if (__mpxMask) __mpxSetMask(__mpxMask);
-        if (untouched) {
-            const fresh = __mpxPainter();
-            if (fresh) {
-                fresh.clear(CANVAS_BG);
-                fresh.flush();
-                fresh.pushHistoryFrame();
-            }
-        }
         return { ok: true, resized: true, width: target, canvas: { width: mixCanvas.width, height: mixCanvas.height } };
     } catch (error) {
         console.warn('[mpx] canvas resize failed', error);
@@ -917,8 +877,28 @@ const __mpxRecorder = (function () {
     return { start: start, stop: stop, state: state, poke: poke };
 })();
 
+let __mpxInitialProject = null;
 return {
-    initApp,
+    initApp: async function (project) {
+        __mpxInitialProject = project;
+        try { return await initApp(); }
+        finally { __mpxInitialProject = null; }
+    },
+    layerEdit: __mpxEditLayers,
+    onLayers: function (callback) { __mpxOnLayers = callback; },
+    project: __mpxProject,
+    importProject: __mpxImportProject,
+    layerThumbnail: function (id) {
+        const livePainter = __mpxPainter();
+        const layer = livePainter?._mpxLayers?.layers.find(item => item.id === id);
+        if (!layer?.pixels) return null;
+        const thumbnail = __mpxLayerCanvas(null, 48, 48);
+        const { width, height } = livePainter.canvas;
+        const scale = 48 / Math.max(width, height);
+        thumbnail.getContext('2d').drawImage(__mpxLayerCanvas(layer.pixels, width, height),
+            (48 - width * scale) / 2, (48 - height * scale) / 2, width * scale, height * scale);
+        return thumbnail;
+    },
     recorder: __mpxRecorder,
     nextFrame: __mpxNextFrame,
     flush: function () {
@@ -934,7 +914,6 @@ return {
     stroke: __mpxStroke,
     sample: __mpxSample,
     saveNow: __mpxSaveNow,
-    loadSaved: __mpxLoadSaved,
     clearCanvas: __mpxClearCanvas,
     undo: function () { try { undo(); } catch (_error) {} },
     redo: function () { try { redo(); } catch (_error) {} },
@@ -944,6 +923,9 @@ return {
     dispose: function () {
         frameClock.dispose();
         const livePainter = __mpxPainter();
+        if (_saveTimer !== null) clearInterval(_saveTimer);
+        _saveTimer = null;
+        painter = null;
         try { if (livePainter && typeof livePainter.dispose === 'function') livePainter.dispose(); } catch (_error) {}
     },
     widthFromPixels: function (pixels) {
@@ -964,9 +946,52 @@ return {
 };
 `
 
-vendor = replaceOnce(vendor, 'gl.shaderSource(shader, source);', 'gl.shaderSource(shader, type === gl.FRAGMENT_SHADER ? __mpxMaskShader(source) : source);', 'paint mask shader')
+vendor = replaceOnce(vendor, 'gl.shaderSource(shader, source);', 'gl.shaderSource(shader, type === gl.FRAGMENT_SHADER ? __mpxMaskShader(__mpxCoverageShader(source)) : source);', 'paint mask and coverage shaders')
 vendor = replaceOnce(vendor, '        return program;', '        __mpxRegisterMask(gl, program);\n        return program;', 'paint mask uniforms')
+const legacyRestore = /        const savedDataURL = paletteStorage\.load\(\);[\s\S]*?img\.src = savedDataURL;\s*}/
+const restoreTarget = vendor.match(legacyRestore)?.[0]?.replaceAll('\r\n', '\n')
+if (!restoreTarget) problems.push('missing patch target: initial layer restoration')
+else vendor = replaceOnce(vendor, restoreTarget, '        await __mpxRestoreLayers(painter, __mpxInitialProject);', 'initial layer restoration')
+vendor = replaceOnce(vendor, '    mixCanvas.addEventListener(\'pointerdown\', (e) => {',
+  '    mixCanvas.addEventListener(\'pointerdown\', (e) => {\n        if (__mpxAgentPainting || (!isEyedropperMode && !__mpxCanPaint())) return;', 'guard active layer for pointer painting')
+vendor = replaceOnce(vendor, '  } else if (type === "importPixelsResult") {',
+  '  } else if (type === "importPixelsResult") {\n    if (!__mpxCanPaint() || isDrawing || __mpxAgentPainting) return;', 'guard active layer for imported pixels')
+vendor = replaceOnce(vendor, '    exitRectSelectMode();\n\n    console.log(`[import]',
+  '    painter.pushHistoryFrame();\n    updateHistoryButtons();\n    saveCanvasToStorage();\n    exitRectSelectMode();\n\n    console.log(`[import]', 'commit imported layer pixels')
+vendor = replaceOnce(vendor, `        if (painter) {
+            painter.clear(CANVAS_BG);
+        }
+
+        // 清空历史记录并以当前（空白）画布为起点
+        if (painter) painter.clearHistory();
+        saveState();
+        saveCanvasToStorage();`, '        __mpxClearCanvas();', 'undoable layer clear')
+vendor = replaceOnce(vendor, `        const dataURL = await painter.toDataURLAsync('image/webp', 1.0);
+        // save() 将配额/权限错误转成 false；保持脏状态，允许下次重试。
+        if (!paletteStorage.save(dataURL)) _canvasDirty = true;`, '        if (!__mpxSaveNow()) _canvasDirty = true;', 'autosave layers')
+vendor = replaceOnce(vendor, "        paletteStorage.save(painter.toDataURL('image/webp', 1.0));", '        __mpxSaveNow();', 'save layers at unload')
+vendor = replaceOnce(vendor, 'if (!mixCanvas || !window.painter) {', 'if (!mixCanvas || !painter) {', 'panel-local painter resize')
+vendor = replaceOnce(vendor, '                    _commitResize(neededLogical);',
+  '                    container.style.maxWidth = needed + "px";', 'keep zoom layout from resizing layer bitmaps')
+vendor = replaceOnce(vendor, "    const taskName = 'deposit-color-' + this._instanceId + '-' + (++_depositSeq);",
+  "    const taskName = 'deposit-color-' + this._instanceId + '-' + (++_depositSeq);\n    const layerGeneration = this._mpxLayers?.generation;", 'bind delayed deposit to its active layer')
+vendor = replaceOnce(vendor, `    const tick = () => {
+        if (this._disposed) {
+            FrameScheduler.unregister(taskName);`, `    const tick = () => {
+        if (this._disposed || layerGeneration !== this._mpxLayers?.generation) {
+            FrameScheduler.unregister(taskName);`, 'cancel delayed deposit after changing layers')
+const resizeTarget = vendor.match(/    const oldPixels = painter\.readPixelRegion\(0, 0, oldW, oldH\);[\s\S]*?const newPixels = dstCtx\.getImageData\(0, 0, newCanvasW, newCanvasH\)\.data;/)?.[0]?.replaceAll('\r\n', '\n')
+if (!resizeTarget) problems.push('missing patch target: layer raster resize')
+else vendor = replaceOnce(vendor, resizeTarget, `    __mpxCaptureLayer(painter);
+    const layerState = painter._mpxLayers;
+    const layers = layerState.layers.map(layer => ({ ...layer,
+        pixels: __mpxResampleLayer(layer.pixels, oldW, oldH, newCanvasW, newCanvasH) }));`, 'layer raster resize')
+vendor = replaceOnce(vendor, '    painter.writeFromPixels(newPixels, newCanvasW, newCanvasH);', `    painter._mpxLayers = { ...layerState, layers, frames: [], step: -1 };
+    window._painter = painter;
+    __mpxLoadActiveLayer(painter);`, 'restore resized layers')
+vendor = 'let painter = null;\n' + vendor
 vendor += '\n' + readFileSync(join(HERE, 'mask-runtime.js'), 'utf8') + '\n'
+vendor += '\n' + readFileSync(join(HERE, 'layers-runtime.js'), 'utf8') + '\n'
 vendor += API_TAIL
 
 // ------------------------------------------------------------------ css
@@ -1468,10 +1493,13 @@ css = `${css}\n${headStyle}\n${OVERRIDES}`
 const worker = read('js/history-worker.js')
 const lut = readFileSync(join(SRC, 'assets/km-lut.png')).toString('base64')
 const runtime = readFileSync(join(HERE, 'runtime.js'), 'utf8')
+css += '\n' + readFileSync(join(HERE, 'layers.css'), 'utf8').replaceAll('\r\n', '\n')
 // The plugin's own icon, so the composer chip shows the same mark as the sidebar.
-const pluginIcon = `data:image/svg+xml;base64,${readFileSync(join(PKG_ROOT, 'icon.svg')).toString('base64')}`
+const iconSource = readFileSync(join(PKG_ROOT, 'icon.svg'), 'utf8').replaceAll('\r\n', '\n')
+const pluginIcon = `data:image/svg+xml;base64,${Buffer.from(iconSource).toString('base64')}`
 
 let out = runtime
+  .replace('__MPX_LAYERS_UI__', () => readFileSync(join(HERE, 'layers-ui.js'), 'utf8'))
   .replace('__MPX_CSS__', JSON.stringify(css))
   .replace('__MPX_MARKUP__', JSON.stringify(markup))
   .replace('__MPX_WORKER__', JSON.stringify(worker))
@@ -1492,7 +1520,7 @@ out = out
   .replaceAll('Photoshop', 'the upstream app')
 
 const target = join(PKG_ROOT, 'client.js')
-writeFileSync(target, out, 'utf8')
+writeFileSync(target, out.replaceAll('\r\n', '\n'), 'utf8')
 
 const kb = (bytes) => `${(bytes / 1024).toFixed(0)} KB`
 console.log(`source: ${SRC}`)

@@ -30,6 +30,7 @@ window.__ModuleLoader__.load({
       "recording failed": "录制失败",
       "Reload the page (the painting is saved first)": "刷新页面（会先保存画面）",
       "Reload the page": "刷新页面",
+      "Could not save layers. The page is still open.": "图层保存失败，页面仍然打开。",
       "Reload the panel": "重载面板",
       "Reload the whole page": "重载整个界面",
       "Show the fish": "让肥鱼看看",
@@ -340,7 +341,7 @@ __MPX_VENDOR__
     }
 
     function pushNow(controller, reason) {
-      if (!controller.sessionId) return Promise.resolve(false);
+      if (controller.closed || !controller.sessionId) return Promise.resolve(false);
       const dataUrl = snapshotDataUrl(controller);
       if (!dataUrl) return Promise.resolve(false);
       const meta = controller.api.state();
@@ -349,7 +350,10 @@ __MPX_VENDOR__
       meta.origin = controller.agentDirty ? 'agent' : 'user';
       meta.reason = reason || 'change';
       meta.viewport = { width: controller.api.el.width, height: controller.api.el.height };
-      const body = JSON.stringify({ sessionId: controller.sessionId, png: dataUrl, meta });
+      const project = controller.api.project();
+      if (!project) return Promise.resolve(false);
+      controller.api.saveNow(project);
+      const body = JSON.stringify({ sessionId: controller.sessionId, png: dataUrl, meta, project });
       pushState.lastSent = Date.now();
       pushState.dirty = false;
       return fetch('/mpx/canvas/push', {
@@ -450,15 +454,21 @@ __MPX_VENDOR__
       const next = previous.then(async () => {
         let applied = 0;
         let agentMutated = false;
+        let layerUnavailable = false;
         for (const op of ops) {
+          if (controller.closed) break;
           if (!op || typeof op.type !== 'string') continue;
           try {
             if (op.type === 'mask') {
               controller.api.setMask(op.mask);
               controller.maskRelease.hidden = !op.mask;
+            } else if ((op.type === 'stroke' || op.type === 'clear') &&
+                (layerUnavailable || (op.layerId != null && op.layerId !== controller.api.state().layers?.active))) {
+              layerUnavailable = true;
             } else if (op.type === 'stroke') {
               const result = await controller.api.stroke(op.points || [], op);
               if (result && result.ok) { applied += 1; agentMutated = true; }
+              else if (result?.reason === 'layer-unavailable') layerUnavailable = true;
               // Space the strokes so they read as separate marks, and so the painter has
               // time to retire the finished frame: pushing two frames in one task
               // occasionally lost one, and back-to-back strokes looked like one smear.
@@ -472,9 +482,10 @@ __MPX_VENDOR__
               applied += 1;
               agentMutated = true;
             } else if (op.type === 'clear') {
-              controller.api.clearCanvas();
-              applied += 1;
-              agentMutated = true;
+              if (controller.api.clearCanvas()) {
+                applied += 1;
+                agentMutated = true;
+              } else layerUnavailable = true;
             } else if (op.type === 'sample') {
               // Answer the host's pixel probe on the channel it is waiting on.
               const colors = controller.api.sample(op.points || []);
@@ -489,7 +500,7 @@ __MPX_VENDOR__
               await fetch('/mpx/canvas/done', {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ sessionId: controller.sessionId, id: op.id }),
+                body: JSON.stringify({ sessionId: controller.sessionId, id: op.id, layerUnavailable }),
               }).catch(() => {});
             } else if (op.type === 'render') {
               // Answer a glance or a zoom: the host decides the size, the panel renders it.
@@ -639,17 +650,7 @@ __MPX_VENDOR__
       globalThis.__MPX_WORKER_URL = workerUrl;
       globalThis.__MPX_LUT_URL = lutUrl;
 
-      // The vendor code captures `localStorage` once, so persistence is re-scoped by
-      // swapping the backing store behind this stable facade.
-      const held = { storage: makeStorage('mpx:' + sessionId + ':') };
-      const storage = {
-        getItem: (key) => held.storage.getItem(key),
-        setItem: (key, value) => held.storage.setItem(key, value),
-        removeItem: (key) => held.storage.removeItem(key),
-        clear: () => held.storage.clear(),
-        key: (index) => held.storage.key(index),
-        get length() { return held.storage.length },
-      };
+      const storage = makeStorage('mpx:' + sessionId + ':');
       const shim = makeDocShim(bodyEl);
       // The app calls prompt()/alert() on engine failures; keep that inside the panel
       // instead of a native dialog over the host window.
@@ -665,10 +666,7 @@ __MPX_VENDOR__
       };
       const api = __mpxBoot(shim, window, storage, alertShim);
 
-      return {
-        rootEl, bodyEl, shadow, api, sessionId, source: null, heartbeat: 0,
-        setStorage: (session) => { held.storage = makeStorage('mpx:' + session + ':') },
-      };
+      return { rootEl, bodyEl, shadow, api, sessionId, source: null, heartbeat: 0 };
     }
 
     // ------------------------------------------- settings, look mode, and inbox
@@ -1270,8 +1268,11 @@ __MPX_VENDOR__
 
       reloadMenu.querySelector('[data-mpx-reload-page]').addEventListener('click', () => {
         reloadMenu.hidden = true;
-        try { api.saveNow() } catch (_error) {}
-        window.setTimeout(() => { try { window.location.reload() } catch (_error) {} }, 120);
+        const stored = api.saveNow();
+        pushNow(controller, 'reload').then((pushed) => {
+          if (stored || pushed) window.location.reload();
+          else panelNotice(bodyEl, t('Could not save layers. The page is still open.'));
+        });
       });
       cancelBtn.addEventListener('click', close);
       modal.addEventListener('click', (event) => { if (event.target === modal) close() });
@@ -1565,13 +1566,22 @@ __MPX_VENDOR__
      * @param {object} controller - the mounted panel.
      */
     function remountPanel(controller) {
-      try { controller.api.saveNow() } catch (_error) {}
       const host = controller.rootEl.parentNode;
-      stopSync(controller);
-      try { controller.api.dispose() } catch (_error) {}
-      try { controller.rootEl.remove() } catch (_error) {}
+      const project = controller.api.project();
+      closeCanvas(controller);
       CACHE = null;
-      if (host) mountCanvas(host, controller.sessionId, controller.ctx);
+      if (host) mountCanvas(host, controller.sessionId, controller.ctx, project);
+    }
+
+    function closeCanvas(controller) {
+      controller.closed = true;
+      stopSync(controller);
+      controller.api.saveNow();
+      controller.rootEl.remove();
+      Promise.resolve(controller.opChain).finally(() => {
+        controller.api.saveNow();
+        controller.api.dispose();
+      });
     }
 
     /** Rebuild the open panel after the app's language changed; a closed one re-mounts later. */
@@ -1585,23 +1595,32 @@ __MPX_VENDOR__
       try {
         const prefix = 'mpx:' + sessionId + ':';
         const canvasKey = prefix + 'mixbox_canvas_v1';
-        if (window.localStorage.getItem(canvasKey)) return;
         const response = await fetch('/mpx/canvas/last?sessionId=' + encodeURIComponent(sessionId));
         if (!response.ok) return;
         const data = await response.json();
         if (!data || !data.ok || typeof data.png !== 'string') return;
-        window.localStorage.setItem(canvasKey, data.png);
+        const local = window.localStorage.getItem(prefix + 'cfs_layers_v1');
+        if (!local && !data.project && !window.localStorage.getItem(canvasKey))
+          window.localStorage.setItem(canvasKey, data.png);
         const canvas = data.meta && data.meta.canvas;
-        if (canvas && Number(canvas.width) > 0) {
+        if (canvas && Number(canvas.width) > 0 &&
+            (!local || (data.project?.savedAt || 0) > (JSON.parse(local).savedAt || 0))) {
           // The app derives the bitmap from this logical width at boot.
           const logical = Math.round(Number(canvas.width) * 480 / 680);
           window.localStorage.setItem(prefix + 'mixbox_container_width', String(logical));
         }
+        return data.project;
       } catch (_error) {}
     }
 
-    function mountCanvas(hostEl, sessionId, ctx) {
+    __MPX_LAYERS_UI__
+
+    function mountCanvas(hostEl, sessionId, ctx, project) {
       let controller = CACHE;
+      if (controller && controller.sessionId !== sessionId) {
+        closeCanvas(controller);
+        controller = null;
+      }
       if (!controller) {
         controller = buildRoot(sessionId);
         controller.ctx = ctx;
@@ -1655,7 +1674,8 @@ __MPX_VENDOR__
           console.error('[mpx] settings UI failed', settingsError);
           controller.settingsHandle = { refreshLabel: () => {}, refreshMode: () => {} };
         }
-        const boot = controller.api.initApp();
+        controller.layersUi = buildLayersUi(controller);
+        const boot = controller.api.initApp(project);
         Promise.resolve(boot).then((result) => {
           controller.bodyEl.classList.add('app-ready');
           const loader = controller.bodyEl.querySelector('#appLoader');
@@ -1665,6 +1685,7 @@ __MPX_VENDOR__
           }
           try { controller.settingsHandle.refreshLabel() } catch (_error) {}
           try { controller.settingsHandle.relabelChrome() } catch (_error) {}
+          controller.layersUi.render();
           // Some data-i18n nodes are missed by the app's own pass; fill them now and
           // again whenever the panel's language switch runs.
           try { controller.api.translateDom() } catch (_error) {}
@@ -1677,6 +1698,7 @@ __MPX_VENDOR__
                   try { controller.api.translateDom() } catch (_e) {}
                   try { renderInstructions(controller.bodyEl) } catch (_e) {}
                   try { controller.settingsHandle.relabelChrome() } catch (_e) {}
+                  controller.layersUi.render();
                 }, 0);
               });
             }
@@ -1692,19 +1714,6 @@ __MPX_VENDOR__
         });
       }
       if (controller.rootEl.parentNode !== hostEl) hostEl.appendChild(controller.rootEl);
-      if (controller.sessionId !== sessionId) {
-        // One canvas per page: keep the drawing, re-scope persistence and state to the new session.
-        controller.api.saveNow();
-        controller.api.setMask(null);
-        if (controller.maskRelease) controller.maskRelease.hidden = true;
-        controller.sessionId = sessionId;
-        controller.setStorage(sessionId);
-        controller.api.clearCanvas();
-        Promise.resolve(controller.api.loadSaved()).then((loaded) => {
-          if (!loaded) controller.api.saveNow();
-          try { controller.sizeHandle.refreshLabel() } catch (_error) {}
-        });
-      }
       startSync(controller, sessionId, ctx);
       return () => { stopSync(controller) };
     }
@@ -1720,10 +1729,10 @@ __MPX_VENDOR__
         if (!host) return undefined;
         let dispose = () => {};
         let cancelled = false;
-        const start = () => {
+        const start = (project) => {
           if (cancelled) return;
           try {
-            dispose = mountCanvas(host, sessionId, ctx) || dispose;
+            dispose = mountCanvas(host, sessionId, ctx, project) || dispose;
           } catch (error) {
             console.error('[mpx] mount failed', error);
             // Surface it in the panel: without a console this is the only visible signal.
@@ -1737,7 +1746,7 @@ __MPX_VENDOR__
           }
         };
         // Fetch the host's last snapshot first, so a fresh origin restores the painting.
-        Promise.resolve(seedFromHost(sessionId)).then(start, start);
+        Promise.resolve(seedFromHost(sessionId)).then(start, () => start());
         return () => {
           cancelled = true;
           try { dispose() } catch (_error) {}

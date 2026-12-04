@@ -72,7 +72,7 @@ const withinRatioBand = (value) => Number.isFinite(value) && Math.abs(value) <= 
 /** Clamp, but leave NaN alone so the caller's own validation can still see it. */
 const clampIntoRange = (value, low, high) => (Number.isFinite(value) ? Math.min(high, Math.max(low, value)) : value)
 
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { polygonFill } from './polygon-fill.js'
 import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
@@ -192,6 +192,7 @@ const CANVAS_PROMPT = [
   'Look at three prices: `canvas_glance` (the whole canvas as a thumbnail — placement and big shapes), `canvas_zoom` (one rectangle in canvas fractions, enlarged — a detail for the price of the crop), `canvas_look` (full size plus brush, palette and colours — when colour or an exact edge matters, or before advising on the painting). `canvas_state` gives the same facts without a picture and is not a look.',
   'You cannot paint blind: `canvas_draw` refuses strokes until you have looked at the whole canvas this session, and again if the canvas has changed since that look (the user painted, undid, cleared, or the panel reloaded). After a refusal, look (a glance is enough), then draw — never retry it unchanged. Your own strokes and a confirmed clear let you continue painting directly.',
   '`canvas_draw` paints strokes, and also carries `smudge` plus the undo/redo/clear actions; every stroke lands in the user undo stack. Points are canvas pixels, or fractions of the canvas when every value is in 0-1 (a value a little outside, up to 1.25, still reads as a fraction and is pulled back onto the edge). Out-of-range numbers and coordinates are clamped to the nearest legal value and the reply lists what was corrected, so a stroke still paints instead of failing.',
+  'Strokes and Clear edit the active layer in canvas_state. It must be visible and unlocked. Look, zoom and sampling show the visible composite, including any layers set to KM mixing.',
   'Keep a call to a handful of strokes, about eight: a long or wide call that gets mangled costs the whole batch, while small calls lose only their own. A path can be the compact string "0.36,0.60 0.37,0.65", sturdier for long paths, and curves are curves — "… q cx,cy x,y" is one arc.',
   'Brush widths catch people out: circle/flat/soft paint about 1x size, watercolor/dry/splatter about 2x size, and a watercolor lays down roughly half the pigment.',
   '**Before a new painting, load the `canvas-studio` skill** (the `skill` tool): it is this studio\'s manual — the working rhythm, the craft, every stroke field and shape, recording and export, selection, the known traps, and the shared painting memory. A single touch-up stroke does not need it. Everything about the studio that is long lives there or in the reference pages it indexes; this prompt only carries the rules that must never be missed.',
@@ -525,7 +526,7 @@ export function apply(ctx) {
   const listeners = new Map()
   /** @type {Map<string, (colors: unknown) => void>} */
   const pendingSamples = new Map()
-  /** @type {Map<string, () => void>} */
+  /** @type {Map<string, (result: true | 'layer-unavailable') => void>} */
   const pendingDone = new Map()
   /** @type {Map<string, NodeJS.Timeout>} */
   const writeTimers = new Map()
@@ -561,7 +562,8 @@ export function apply(ctx) {
    */
   function stampOf(entry) {
     if (!entry || typeof entry.png !== 'string') return undefined
-    if (!entry.stamp) entry.stamp = createHash('sha1').update(entry.png).digest('hex')
+    if (!entry.stamp) entry.stamp = createHash('sha1').update(entry.png)
+      .update(JSON.stringify(entry.meta?.layers ?? null)).digest('hex')
     return entry.stamp
   }
 
@@ -586,6 +588,7 @@ export function apply(ctx) {
       wetness: view.wetness,
       fg: colours.foreground,
       history: view.history,
+      layers: view.layers,
     })
   }
 
@@ -627,7 +630,7 @@ export function apply(ctx) {
         const text = await readFile(join(dir, fileName), 'utf8')
         const data = JSON.parse(text)
         if (!data || typeof data.png !== 'string') continue
-        return { png: data.png, meta: data.meta ?? null, at: Number(data.at) || 0 }
+        return { png: data.png, meta: data.meta ?? null, project: data.project ?? null, at: Number(data.at) || 0 }
       } catch {
         // try the next location
       }
@@ -680,17 +683,22 @@ export function apply(ctx) {
         ctx.logger?.warn?.(`canvas-state: snapshot is ${entry.png.length} chars, over the ${MAX_SNAPSHOT_CHARS} cap; not persisted`)
         return
       }
+      const target = join(STATE_DIR, stateFileName(sessionId))
+      const temp = target + '.' + randomUUID() + '.tmp'
       try {
         await mkdir(STATE_DIR, { recursive: true })
-        // Overwrites this session's file: a longer painting never makes a longer file.
         await writeFile(
-          join(STATE_DIR, stateFileName(sessionId)),
-          JSON.stringify({ png: entry.png, meta: entry.meta ?? null, at: entry.at }),
+          temp,
+          JSON.stringify({ png: entry.png, meta: entry.meta ?? null, project: entry.project ?? null, at: entry.at }),
           'utf8',
         )
+        if (snapshots.get(sessionId) !== entry) return
+        await rename(temp, target)
         await pruneStateFiles()
       } catch (error) {
         ctx.logger?.warn?.(`canvas-state write failed: ${String(error && error.message || error)}`)
+      } finally {
+        await unlink(temp).catch(() => {})
       }
     }, 600))
   }
@@ -731,7 +739,13 @@ export function apply(ctx) {
       const origin = rawMeta && typeof rawMeta === 'object' && rawMeta.origin === 'agent' ? 'agent' : 'user'
       const meta = rawMeta && typeof rawMeta === 'object' ? { ...rawMeta } : rawMeta
       if (meta && typeof meta === 'object') delete meta.origin
-      const entry = { png: payload.png, meta, at: Date.now() }
+      const project = payload.project ?? null
+      if (project !== null && (project.version !== 1 || !Array.isArray(project.layers) ||
+        project.layers.length < 1 || project.layers.length > 12)) {
+        json(res, 400, { ok: false, reason: 'bad-layer-project' })
+        return
+      }
+      const entry = { png: payload.png, meta, project, at: Date.now() }
       snapshots.set(sessionId, entry)
       const paintedAt = ownDrawAt.get(sessionId) || 0
       if (lastSeen.has(sessionId) && (origin === 'agent' || Date.now() - paintedAt <= OWN_DRAW_GRACE_MS)) {
@@ -879,7 +893,7 @@ export function apply(ctx) {
       }
       const id = typeof payload?.id === 'string' ? payload.id : ''
       const resolve = id ? pendingDone.get(id) : undefined
-      if (resolve) resolve()
+      if (resolve) resolve(payload?.layerUnavailable === true ? 'layer-unavailable' : true)
       json(res, 200, { ok: true, matched: Boolean(resolve) })
     },
   }), 'mixbox-palette: canvas done route')
@@ -1113,7 +1127,7 @@ export function apply(ctx) {
       const entry = snapshots.get(sessionId) ?? await readPersisted(sessionId)
       if (!entry) { json(res, 200, { ok: false, reason: 'none' }); return }
       snapshots.set(sessionId, entry)
-      json(res, 200, { ok: true, png: entry.png, meta: entry.meta ?? null, at: entry.at })
+      json(res, 200, { ok: true, png: entry.png, meta: entry.meta ?? null, project: entry.project ?? null, at: entry.at })
     },
   }), 'mixbox-palette: last snapshot route')
 
@@ -1157,7 +1171,7 @@ export function apply(ctx) {
       // full batch legitimately takes seconds. A client without the ack still gives
       // up early rather than stalling the tool.
       const timer = setTimeout(() => { pendingDone.delete(id); resolve(false) }, 20000)
-      pendingDone.set(id, () => { clearTimeout(timer); pendingDone.delete(id); resolve(true) })
+      pendingDone.set(id, (result) => { clearTimeout(timer); pendingDone.delete(id); resolve(result) })
     })
     if (!dispatch(sessionId, [...ops, { type: 'flush-ack', id }])) {
       pendingDone.delete(id)
@@ -1878,18 +1892,25 @@ export function apply(ctx) {
         const sessionId = exec?.agent?.session?.id
         if (!sessionId) return { text: CARD_TEXT.noSession }
 
+        const layerState = snapshots.get(sessionId)?.meta?.layers
+        const layerId = layerState?.active
+        const layer = Array.isArray(layerState?.items) ? layerState.items.find(item => item?.id === layerId) : null
+        const layerChanged = 'The active layer changed or became unavailable during the request. Check canvas_state and look again before painting.'
+        const layerBlocked = layer && (layer.locked || !layer.visible)
         const action = typeof args?.action === 'string' ? args.action : ''
         if (action) {
           if (!['undo', 'redo', 'clear'].includes(action)) return { text: `Unknown action "${action}".` }
           if (action === 'clear') {
-            const confirmed = await dispatchAndWait(sessionId, [{ type: action }])
+            if (layerBlocked) return { text: 'Select a visible, unlocked layer before clearing.' }
+            const confirmed = await dispatchAndWait(sessionId, [{ type: action, layerId }])
             if (confirmed === null) return { text: CARD_TEXT.notOpen }
+            if (confirmed === 'layer-unavailable') { lastSeen.delete(sessionId); return { text: layerChanged } }
             if (!confirmed) {
               lastSeen.delete(sessionId)
               return { text: 'Clear requested; the panel has not confirmed the new canvas. Check with canvas_glance before painting.' }
             }
             lastSeen.set(sessionId, stampOf(snapshots.get(sessionId)))
-            return { text: 'Cleared the canvas. Ready to paint.' }
+            return { text: 'Cleared the active layer. Ready to paint.' }
           }
           if (!dispatch(sessionId, [{ type: action }])) return { text: CARD_TEXT.notOpen }
           // The canvas moved under the model's feet: the next stroke needs a fresh look,
@@ -1901,6 +1922,7 @@ export function apply(ctx) {
 
         const refusal = drawGuardText(sessionId)
         if (refusal) return { text: refusal }
+        if (layerBlocked) return { text: 'Select a visible, unlocked layer before painting.' }
 
         let strokes = Array.isArray(args?.strokes) ? args.strokes : []
         if (!strokes.length) return { text: 'Nothing to do: pass strokes, or an action of undo, redo or clear.' }
@@ -2372,8 +2394,9 @@ export function apply(ctx) {
         if (ops.length > 400) {
           return { text: `That expands to ${ops.length} strokes, which is more than this tool will send in one call. Split it into smaller shapes or fewer polygon vertices.` }
         }
-        const acked = await dispatchAndWait(sessionId, ops)
+        const acked = await dispatchAndWait(sessionId, ops.map(op => ({ ...op, layerId })))
         if (acked === null) return { text: CARD_TEXT.notOpen }
+        if (acked === 'layer-unavailable') { lastSeen.delete(sessionId); return { text: layerChanged } }
         // Its own strokes are the one change it is allowed not to look at again; a timed
         // out ack means the picture may not have reached the host yet, so look next time.
         if (acked) lastSeen.set(sessionId, stampOf(snapshots.get(sessionId)))
