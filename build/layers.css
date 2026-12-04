@@ -1,13 +1,23 @@
-.mpx-reload-btn.cfs-layers-trigger {
-    width: auto;
-    padding-inline: 8px;
-    font-size: 12px;
+.mix-area-header {
+    position: relative;
+    column-gap: clamp(6px, 3%, 18px);
+}
+.cfs-mix-tools {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.cfs-layers-trigger[aria-expanded="true"] {
+    background: #345a7f;
+    border-color: var(--accent);
+    color: var(--text);
 }
 .cfs-layers {
     position: absolute;
-    inset-inline-end: 8px;
+    inset-block-start: calc(100% + 2px);
+    inset-inline-end: 0;
     z-index: 20;
-    width: min(278px, calc(100% - 16px));
+    width: min(278px, 100%);
     box-sizing: border-box;
     padding: 9px;
     border: 1px solid #55545c;
@@ -62,6 +72,7 @@
 }
 .cfs-layer-thumb canvas { width: 100%; height: 100%; display: block; }
 .cfs-layer-options { display: grid; gap: 6px; padding-top: 7px; }
+.cfs-layer-options input[type="text"] { min-width: 0; }
 .cfs-layer-options input[type="range"] { flex: 1; min-width: 30px; }
 .cfs-layers input { accent-color: #bd9ee8; }
 .cfs-layer-actions { flex-wrap: wrap; }

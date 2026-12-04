@@ -1049,6 +1049,7 @@ const OVERRIDES = `
     position: relative;
     isolation: isolate;
     height: 100%;
+    min-width: 0;
     min-height: 0 !important;
     padding: 0 !important;
     background-color: var(--panel, #252729) !important;

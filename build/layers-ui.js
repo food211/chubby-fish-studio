@@ -1,26 +1,28 @@
     function buildLayersUi(controller) {
       const { bodyEl, api } = controller;
       const doc = bodyEl.ownerDocument;
-      const title = bodyEl.querySelector('.header-container h1') || bodyEl;
-      const trigger = doc.createElement('button');
-      trigger.type = 'button';
-      trigger.className = 'mpx-reload-btn cfs-layers-trigger';
-      trigger.setAttribute('aria-controls', 'cfs-layers');
-      trigger.setAttribute('aria-expanded', 'false');
-      title.appendChild(trigger);
-
-      const panel = doc.createElement('section');
-      panel.id = 'cfs-layers';
-      panel.className = 'cfs-layers';
-      panel.hidden = true;
-      bodyEl.appendChild(panel);
+      const colors = bodyEl.querySelector('.mix-area-header > .color-indicators');
+      const tools = doc.createElement('div');
+      tools.className = 'cfs-mix-tools';
+      tools.innerHTML = `
+        <button type="button" class="tool-btn cfs-layers-trigger" aria-controls="cfs-layers" aria-expanded="false">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+            stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <path d="M2 5.5 8 2.5l6 3-6 3zM2 8l6 3 6-3M2 10.5l6 3 6-3"/>
+          </svg>
+        </button>
+        <section id="cfs-layers" class="cfs-layers" hidden></section>`;
+      const trigger = tools.querySelector('button');
+      const panel = tools.querySelector('section');
+      colors.before(tools);
+      tools.insertBefore(colors, panel);
       let dragged = null;
 
       function render() {
         const zh = api.getLanguage() === 'zh';
         const word = (en, cn) => zh ? cn : en;
         const label = word('Layers', '图层');
-        trigger.textContent = label;
+        trigger.setAttribute('aria-label', label);
         trigger.title = label;
         panel.setAttribute('aria-label', label);
         if (panel.hidden) return;
@@ -207,9 +209,6 @@
 
       trigger.addEventListener('click', () => {
         if (!panel.hidden) { close(); return; }
-        const bounds = bodyEl.getBoundingClientRect();
-        const anchor = trigger.getBoundingClientRect();
-        panel.style.top = (anchor.bottom - bounds.top + bodyEl.scrollTop + 6) + 'px';
         panel.hidden = false;
         trigger.setAttribute('aria-expanded', 'true');
         render();

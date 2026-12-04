@@ -91,9 +91,46 @@ try {
     Array.from(window._painter.readPixelRegion(x, y, 1, 1)), [x, y])
   const edit = (action, id, value) => page.evaluate(([action, id, value]) =>
     studio.api.layerEdit(action, id, value), [action, id, value])
-  const open = () => page.locator('.cfs-layers-trigger').click()
+  const trigger = page.locator('.cfs-layers-trigger')
+  const panel = page.locator('#cfs-layers')
+  const open = () => trigger.click()
 
   await boot()
+  assert.equal(await trigger.count(), 1)
+  assert.equal(await page.locator('.header-container .cfs-layers-trigger').count(), 0)
+  assert.equal(await trigger.getAttribute('aria-label'), await trigger.getAttribute('title'))
+  assert.equal(await trigger.getAttribute('aria-controls'), 'cfs-layers')
+  assert.equal(await trigger.locator('svg').getAttribute('stroke'), 'currentColor')
+  assert(await run(() => {
+    const root = document.querySelector('[data-mpx-root]').shadowRoot
+    const ruler = root.querySelector('.value-ruler').getBoundingClientRect()
+    const button = root.querySelector('.cfs-layers-trigger').getBoundingClientRect()
+    const colors = root.querySelector('.color-indicators').getBoundingClientRect()
+    return ruler.right <= button.left && button.right <= colors.left
+      && Math.abs(button.top + button.height / 2 - colors.top - colors.height / 2) < 1
+  }))
+  await run(() => { document.querySelector('main').style.width = '320px' })
+  assert(await page.locator('.color-indicators').evaluate(el => el.getBoundingClientRect().right <= 320))
+  await trigger.focus()
+  await trigger.press('Space')
+  assert.equal(await trigger.getAttribute('aria-expanded'), 'true')
+  assert(await panel.isVisible())
+  assert(await panel.evaluate(el => {
+    const bounds = el.getBoundingClientRect()
+    return bounds.left >= 0 && bounds.right <= 320
+  }))
+  await ui('add').click()
+  assert.equal((await state()).items.length, 2)
+  await ui('delete').click()
+  assert.equal((await state()).items.length, 1)
+  await ui('add').press('Escape')
+  assert.equal(await trigger.getAttribute('aria-expanded'), 'false')
+  assert(await panel.isHidden())
+  assert(await trigger.evaluate(el => el.getRootNode().activeElement === el))
+  await trigger.press('Enter')
+  await ui('close').click()
+  assert(await panel.isHidden())
+  await run(() => { document.querySelector('main').style.width = '' })
   assert.deepEqual(await sample(), [255, 255, 255])
   assert((await brush('#1155cc', 100, [[125, 160], [220, 160]])).ok)
   const blue = await sample()
@@ -173,22 +210,23 @@ try {
   await ui('export').click()
   const projectFile = join(work, 'test.cfs')
   await (await downloadPromise).saveAs(projectFile)
+  const exportedProject = JSON.parse(await readFile(projectFile, 'utf8'))
   assert(await run(() => studio.api.saveNow()))
-  await page.waitForFunction(async () => {
-    const response = await fetch('/mpx/canvas/last?sessionId=check-layers')
-    return (await response.json()).project?.layers.some(layer => layer.name === '黄釉')
-  })
+  const disk = join(work, 'canvas-state', 'check-layers.json')
+  let persisted
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const data = await readFile(disk, 'utf8').catch(() => '{}')
+    persisted = JSON.parse(data).project
+    if (persisted?.active === exportedProject.active
+        && JSON.stringify(persisted.layers) === JSON.stringify(exportedProject.layers)) break
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+  assert.equal(persisted?.active, exportedProject.active)
+  assert.deepEqual(persisted.layers, exportedProject.layers)
   await boot()
   assert.deepEqual(await sample(), km)
   assert.deepEqual(await raster(), yellow)
   await run(() => localStorage.clear())
-  const disk = join(work, 'canvas-state', 'check-layers.json')
-  for (let attempt = 0; attempt < 40; attempt++) {
-    const data = await readFile(disk, 'utf8').catch(() => '')
-    if (data.includes('黄釉')) break
-    await new Promise(resolve => setTimeout(resolve, 50))
-  }
-  assert((await readFile(disk, 'utf8')).includes('黄釉'))
   disposeHost()
   startHost()
   await boot()
