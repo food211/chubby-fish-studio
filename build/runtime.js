@@ -362,7 +362,7 @@ __MPX_VENDOR__
       meta.origin = controller.agentDirty ? 'agent' : 'user';
       meta.reason = reason || 'change';
       meta.viewport = { width: controller.api.el.width, height: controller.api.el.height };
-      controller.api.saveNow(project);
+      controller.api.saveProject(project);
       const body = JSON.stringify({ sessionId: controller.sessionId, png: dataUrl, meta, project });
       pushState.lastSent = Date.now();
       pushState.dirty = false;

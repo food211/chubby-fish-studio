@@ -642,7 +642,11 @@ async function __mpxProjectAsync() {
     __mpxCaptureLayer(paint);
     const { width, height } = paint.canvas;
     for (const { pixels } of paint._mpxLayers.layers) await __mpxEncodeLayerAsync(pixels, width, height);
-    return paint === __mpxPainter() ? __mpxProject() : null;
+    if (paint !== __mpxPainter()) {
+        console.warn('[mpx] painter replaced during layer encode; project not saved');
+        return null;
+    }
+    return __mpxProject();
 }
 
 function __mpxReadLayerImage(url, width, height) {

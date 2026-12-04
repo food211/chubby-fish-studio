@@ -540,10 +540,11 @@ function __mpxSample(points) {
     return out;
 }
 
+// Stores a project the caller already built; callers choose sync (__mpxProject)
+// or async (__mpxProjectAsync) encoding themselves.
 function __mpxSaveNow(project) {
+    if (!project) return false;
     try {
-        project ||= __mpxProject();
-        if (!project) return false;
         localStorage.setItem(__mpxProjectKey, JSON.stringify(project));
         localStorage.removeItem(paletteStorage.key);
         return true;
@@ -600,7 +601,7 @@ async function __mpxResizeTo(width) {
     const livePainter = __mpxPainter();
     if (!livePainter) return { ok: false, reason: 'canvas-not-ready' };
     if (isDrawing || __mpxAgentPainting || __mpxRestoringLayers) return { ok: false, reason: 'canvas-busy' };
-    __mpxSaveNow();
+    __mpxSaveNow(__mpxProject());
     __mpxResizeBusy = true;
     try {
         await _commitResize(target);
@@ -914,7 +915,8 @@ return {
     setMask: __mpxSetMask,
     stroke: __mpxStroke,
     sample: __mpxSample,
-    saveNow: __mpxSaveNow,
+    saveNow: () => __mpxSaveNow(__mpxProject()),
+    saveProject: __mpxSaveNow,
     clearCanvas: __mpxClearCanvas,
     undo: function () { try { undo(); } catch (_error) {} },
     redo: function () { try { redo(); } catch (_error) {} },
@@ -970,7 +972,7 @@ vendor = replaceOnce(vendor, `        if (painter) {
 vendor = replaceOnce(vendor, `        const dataURL = await painter.toDataURLAsync('image/webp', 1.0);
         // save() 将配额/权限错误转成 false；保持脏状态，允许下次重试。
         if (!paletteStorage.save(dataURL)) _canvasDirty = true;`, '        if (!__mpxSaveNow(await __mpxProjectAsync())) _canvasDirty = true;', 'autosave layers')
-vendor = replaceOnce(vendor, "        paletteStorage.save(painter.toDataURL('image/webp', 1.0));", '        __mpxSaveNow();', 'save layers at unload')
+vendor = replaceOnce(vendor, "        paletteStorage.save(painter.toDataURL('image/webp', 1.0));", '        __mpxSaveNow(__mpxProject());', 'save layers at unload')
 vendor = replaceOnce(vendor, 'if (!mixCanvas || !window.painter) {', 'if (!mixCanvas || !painter) {', 'panel-local painter resize')
 vendor = replaceOnce(vendor, '                    _commitResize(neededLogical);',
   '                    container.style.maxWidth = needed + "px";', 'keep zoom layout from resizing layer bitmaps')

@@ -154,7 +154,8 @@ try {
   await ui('spectral').check()
   const km = await sample()
   // 90% yellow coverage over blue: KM leaves a green cast that plain "over" does not.
-  assert(km.some((x, i) => Math.abs(x - normal[i]) > 6))
+  const greenOverRed = ([r, g]) => g - r
+  assert(greenOverRed(km) > greenOverRed(normal) + 10, `km ${km} vs normal ${normal}`)
   assert.deepEqual(await raster(), yellow)
   const exported = await run(async () => {
     const image = new Image()

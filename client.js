@@ -9992,7 +9992,7 @@ window.addEventListener('beforeunload', () => {
     // 编码完成前脏标记已清除，但异步保存可能在卸载时被中断。
     if ((!_canvasDirty && !_saveInFlight) || !painter) return;
     try {
-        __mpxSaveNow();
+        __mpxSaveNow(__mpxProject());
     } catch (_) {}
 });
 
@@ -11181,7 +11181,11 @@ async function __mpxProjectAsync() {
     __mpxCaptureLayer(paint);
     const { width, height } = paint.canvas;
     for (const { pixels } of paint._mpxLayers.layers) await __mpxEncodeLayerAsync(pixels, width, height);
-    return paint === __mpxPainter() ? __mpxProject() : null;
+    if (paint !== __mpxPainter()) {
+        console.warn('[mpx] painter replaced during layer encode; project not saved');
+        return null;
+    }
+    return __mpxProject();
 }
 
 function __mpxReadLayerImage(url, width, height) {
@@ -11593,10 +11597,11 @@ function __mpxSample(points) {
     return out;
 }
 
+// Stores a project the caller already built; callers choose sync (__mpxProject)
+// or async (__mpxProjectAsync) encoding themselves.
 function __mpxSaveNow(project) {
+    if (!project) return false;
     try {
-        project ||= __mpxProject();
-        if (!project) return false;
         localStorage.setItem(__mpxProjectKey, JSON.stringify(project));
         localStorage.removeItem(paletteStorage.key);
         return true;
@@ -11653,7 +11658,7 @@ async function __mpxResizeTo(width) {
     const livePainter = __mpxPainter();
     if (!livePainter) return { ok: false, reason: 'canvas-not-ready' };
     if (isDrawing || __mpxAgentPainting || __mpxRestoringLayers) return { ok: false, reason: 'canvas-busy' };
-    __mpxSaveNow();
+    __mpxSaveNow(__mpxProject());
     __mpxResizeBusy = true;
     try {
         await _commitResize(target);
@@ -11967,7 +11972,8 @@ return {
     setMask: __mpxSetMask,
     stroke: __mpxStroke,
     sample: __mpxSample,
-    saveNow: __mpxSaveNow,
+    saveNow: () => __mpxSaveNow(__mpxProject()),
+    saveProject: __mpxSaveNow,
     clearCanvas: __mpxClearCanvas,
     undo: function () { try { undo(); } catch (_error) {} },
     redo: function () { try { redo(); } catch (_error) {} },
@@ -12179,7 +12185,7 @@ return {
       meta.origin = controller.agentDirty ? 'agent' : 'user';
       meta.reason = reason || 'change';
       meta.viewport = { width: controller.api.el.width, height: controller.api.el.height };
-      controller.api.saveNow(project);
+      controller.api.saveProject(project);
       const body = JSON.stringify({ sessionId: controller.sessionId, png: dataUrl, meta, project });
       pushState.lastSent = Date.now();
       pushState.dirty = false;

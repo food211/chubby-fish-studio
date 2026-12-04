@@ -3,12 +3,16 @@
 //
 //   PLAYWRIGHT_MODULE=... BROWSER_EXE=... node scripts/compare-layer-mixing.mjs [client.js]
 //
-// Writes compare-layer-mixing.png next to the client unless COMPARE_SCREENSHOT is set.
+// Exits non-zero when the mean ΔE exceeds MAX_MEAN_DE or any sample exceeds
+// MAX_SINGLE_DE. COMPARE_SCREENSHOT=<path> also saves both canvases side by side.
 import { createServer } from 'node:http'
 import { mkdtemp, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const MAX_MEAN_DE = 1
+const MAX_SINGLE_DE = 3
 
 const playwright = process.env.PLAYWRIGHT_MODULE
   ? pathToFileURL(resolve(process.env.PLAYWRIGHT_MODULE)).href
@@ -151,12 +155,18 @@ try {
   }
   console.table(rows)
   const all = rows.map(r => r.dE)
-  console.log(JSON.stringify({
+  const summary = {
     client: clientPath,
     meanDE: +(all.reduce((s, v) => s + v, 0) / all.length).toFixed(2),
     maxDE: Math.max(...all),
     oneDabMeanDE: +(rows.filter(r => r.dabs === 1).reduce((s, r) => s + r.dE, 0) / (rows.length / 3)).toFixed(2),
-  }))
+  }
+  console.log(JSON.stringify(summary))
+  // ΔE ≈ 1 is the edge of what an eye notices side by side.
+  if (summary.meanDE > MAX_MEAN_DE || summary.maxDE > MAX_SINGLE_DE) {
+    console.error(`layered differs from single layer: meanDE ${summary.meanDE} (limit ${MAX_MEAN_DE}), maxDE ${summary.maxDE} (limit ${MAX_SINGLE_DE})`)
+    process.exitCode = 1
+  }
 
   if (process.env.COMPARE_SCREENSHOT) {
     await page.setContent(`<body style="margin:0;background:#222;color:#eee;font:14px sans-serif">
