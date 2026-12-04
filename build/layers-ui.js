@@ -78,9 +78,10 @@
           const name = doc.createElement('span');
           name.textContent = layer.name;
           select.append(thumb, name);
-          if (layer.spectral || layer.locked) {
+          const badge = { km: 'KM', push: word('Push', '推色') }[layer.mix] || '';
+          if (badge || layer.locked) {
             const indicator = doc.createElement('small');
-            indicator.textContent = [layer.spectral ? 'KM' : '', layer.locked ? '🔒' : ''].filter(Boolean).join(' ');
+            indicator.textContent = [badge, layer.locked ? '🔒' : ''].filter(Boolean).join(' ');
             select.appendChild(indicator);
           }
           select.addEventListener('dragstart', event => {
@@ -137,23 +138,26 @@
         slider.addEventListener('change', () => edit('opacity', id, Number(slider.value) / 100));
         opacity.append(word('Opacity', '不透明度'), slider, value);
         const blend = doc.createElement('label');
-        const spectral = doc.createElement('input');
-        spectral.type = 'checkbox';
-        spectral.checked = layer.spectral;
-        spectral.dataset.layerControl = 'spectral';
-        spectral.addEventListener('change', () => edit('spectral', id));
-        blend.title = word('Mix overlapping pigment with visible layers below', '与下方可见图层的重叠颜料混色');
-        blend.append(spectral, word('KM mix with layers below', '与下方图层 KM 混色'));
-        const push = doc.createElement('label');
-        const pushBelow = doc.createElement('input');
-        pushBelow.type = 'checkbox';
-        pushBelow.checked = layer.pushBelow;
-        pushBelow.disabled = !layer.spectral;
-        pushBelow.dataset.layerControl = 'pushBelow';
-        pushBelow.addEventListener('change', () => edit('pushBelow', id));
-        push.title = word('Brushes mix and smear the visible layers below as if on one canvas; layers above stay on top',
-          '画笔把下方可见图层当作同一张画布来混色、推色；上方图层仍盖在上面，不被推动');
-        push.append(pushBelow, word('Brush pushes pigment below', '画笔推动下方颜料'));
+        const mix = doc.createElement('select');
+        mix.dataset.layerControl = 'mix';
+        for (const [mode, label, title] of [
+          ['normal', word('Normal', '普通'), word('Painted on its own, laid over the layers below',
+            '单独绘画，盖在下方图层上')],
+          ['km', word('KM mix', 'KM 混色'), word('Painted on its own; its pigment mixes with the layers below when shown',
+            '单独绘画；显示时颜料与下方图层 KM 混色')],
+          ['push', word('Push below', '推动下方颜料'), word(
+            'The brush mixes and smears the visible layers below as if on one canvas; this layer keeps the result. Layers above stay on top',
+            '画笔把下方可见图层当作同一张画布来混色、推色，结果存在本层；上方图层仍盖在上面')],
+        ]) {
+          const option = doc.createElement('option');
+          option.value = mode;
+          option.textContent = label;
+          option.title = title;
+          mix.appendChild(option);
+        }
+        mix.value = layer.mix;
+        mix.addEventListener('change', () => edit('mix', id, mix.value));
+        blend.append(word('Mixing', '混色'), mix);
         const actions = doc.createElement('div');
         actions.className = 'cfs-layer-actions';
         actions.append(
@@ -201,7 +205,7 @@
             'import', () => picker.click()),
           picker,
         );
-        options.append(name, opacity, blend, push, actions, files);
+        options.append(name, opacity, blend, actions, files);
         panel.replaceChildren(heading, list, options);
         list.scrollTop = scroll;
         if (focus) {

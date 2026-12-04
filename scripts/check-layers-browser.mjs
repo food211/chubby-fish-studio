@@ -154,7 +154,7 @@ try {
   for (let index = 0; index < 3; index++) await brush('#ffdc15', 70, [[170, 160]])
   const yellow = await raster()
   const normal = await sample()
-  await ui('spectral').check()
+  await ui('mix').selectOption('km')
   const km = await sample()
   // 90% yellow coverage over blue: KM leaves a green cast that plain "over" does not.
   const greenOverRed = ([r, g]) => g - r
@@ -183,11 +183,11 @@ try {
   assert.deepEqual(await sample(), onWhite)
   await edit('opacity', bottom, 1)
   // With the lower layer active, the upper stack goes through the composite cache
-  // when it has no spectral layer, and is drawn live when it does.
+  // when it has no km layer, and is drawn live when it does.
   assert.deepEqual(await sample(), km)
-  await edit('spectral', top)
+  await edit('mix', top, 'normal')
   assert.deepEqual(await sample(), normal)
-  await edit('spectral', top)
+  await edit('mix', top, 'km')
   assert.deepEqual(await sample(), km)
   await ui('select-' + top).click()
   assert.deepEqual(await sample(), km)
@@ -288,24 +288,23 @@ try {
   await run(() => studio.api.undo())
   assert((await raster())[3] > 0)
 
-  // A KM layer over an opaque blue band. Pushing pigment below, a weak yellow
-  // dab mostly drags the blue around, as it would on one canvas; with the
-  // option off the dab lands on the empty layer at full strength.
+  // A push layer over an opaque blue band. A weak yellow dab mostly drags the
+  // blue around, as it would on one canvas; on a normal layer the dab lands on
+  // the empty layer at full strength.
   await ui('add').click()
   for (let index = 0; index < 3; index++) await brush('#1155cc', 100, [[150, 400], [550, 400]])
   const band = await page.evaluate(() => studio.api.sample([[250, 400]])[0].rgb)
   await ui('add').click()
-  assert(await ui('pushBelow').isDisabled())
-  await ui('spectral').check()
-  assert(await ui('pushBelow').isChecked())
+  assert.equal(await ui('mix').inputValue(), 'normal')
+  await ui('mix').selectOption('push')
   const dab = async (x) => {
     assert((await brush('#ffdc15', 45, [[x, 400]])).ok)
     return page.evaluate(x => studio.api.sample([[x, 400]])[0].rgb, x)
   }
   const pushed = await dab(250)
-  await ui('pushBelow').uncheck()
+  await ui('mix').selectOption('normal')
   const layered = await state()
-  assert.equal(layered.items.find(layer => layer.id === layered.active).pushBelow, false)
+  assert.equal(layered.items.find(layer => layer.id === layered.active).mix, 'normal')
   const plain = await dab(450)
   const away = color => color.reduce((sum, x, i) => sum + Math.abs(x - band[i]), 0)
   assert(away(pushed) <= 12, `${pushed} vs ${band}`)
@@ -314,8 +313,8 @@ try {
   // A layer edit made off the canvas (no pointerup) still reaches the host, and the
   // freshly painted layer, encoded by the worker, reloads losslessly from there.
   assert((await brush('#d0207a', 60, [[300, 480], [500, 470]])).ok)
-  const painted = await page.evaluate(() => studio.api.sample([[400, 475]])[0].rgb)
   await edit('add', (await state()).active)
+  const painted = await page.evaluate(() => studio.api.sample([[400, 475]])[0].rgb)
   const layerCount = (await state()).items.length
   const legacyDisk = join(work, 'canvas-state', 'legacy.json')
   let hostLayers = 0
@@ -327,6 +326,17 @@ try {
   await boot('legacy')
   assert.equal((await state()).items.length, layerCount)
   assert.deepEqual(await page.evaluate(() => studio.api.sample([[400, 475]])[0].rgb), painted)
+
+  // A version 1 project loads with spectral layers as km and the rest as normal.
+  await edit('mix', (await state()).items[1].id, 'push')
+  const current = await run(() => studio.api.project())
+  const v1 = { ...current, version: 1, layers: current.layers.map(({ mix, ...layer }) =>
+    ({ ...layer, spectral: mix !== 'normal', pushBelow: mix === 'push' })) }
+  const expectedMix = current.layers.map(({ mix }) => mix === 'normal' ? 'normal' : 'km')
+  assert(expectedMix.includes('km') && expectedMix.includes('normal'))
+  await page.evaluate(project => localStorage.setItem('mpx:v1-project:cfs_layers_v1', JSON.stringify(project)), v1)
+  await boot('v1-project')
+  assert.deepEqual((await state()).items.map(({ mix }) => mix), expectedMix)
   assert.deepEqual(errors, [])
   console.log('WebGL layer checks passed', { blue, first, edge, yellow, normal, km, onWhite, wet })
 } finally {

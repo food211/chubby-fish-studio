@@ -1,5 +1,5 @@
 // Paints the same strokes twice: once all on one layer, once with the top strokes on
-// a spectral layer above, and reports how far the two composites differ (CIELAB ΔE).
+// a push layer above, and reports how far the two composites differ (CIELAB ΔE).
 //
 //   PLAYWRIGHT_MODULE=... BROWSER_EXE=... node scripts/compare-layer-mixing.mjs [client.js]
 //
@@ -116,7 +116,7 @@ try {
       const before = await layers()
       if (!await page.evaluate(id => studio.api.layerEdit('add', id), before.active)) throw new Error('add layer failed')
       const top = (await layers()).active
-      if (!await page.evaluate(id => studio.api.layerEdit('spectral', id), top)) throw new Error('spectral failed')
+      if (!await page.evaluate(id => studio.api.layerEdit('mix', id, 'push'), top)) throw new Error('push mix failed')
     }
     for (const [index, c] of CASES.entries()) {
       for (const { x, dabs } of COLUMNS) {

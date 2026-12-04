@@ -776,7 +776,7 @@ export function apply(ctx) {
       const meta = rawMeta && typeof rawMeta === 'object' ? { ...rawMeta } : rawMeta
       if (meta && typeof meta === 'object') delete meta.origin
       const project = payload.project ?? null
-      if (project !== null && (project.version !== 1 || !Array.isArray(project.layers) ||
+      if (project !== null && ((project.version !== 1 && project.version !== 2) || !Array.isArray(project.layers) ||
         project.layers.length < 1 || project.layers.length > 12)) {
         json(res, 400, { ok: false, reason: 'bad-layer-project' })
         return

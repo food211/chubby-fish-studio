@@ -25,14 +25,17 @@ function __mpxCoverageShader(source) {
             // The existing same-layer KM result applies where pigment already
             // exists. Newly covered area contributes the source pigment alone.
             vec3 rgb = clamp(mix(activeColor, finalColor, canvasColor.a / alpha), 0.0, 1.0);
-            // With the layer view, canvasColor and rgb are what the layers show;
-            // store what this layer must hold for the composite to show rgb.
             float layerAlpha = coverage + mpxLayer.a * (1.0 - coverage);
-            if (u_mpxView) rgb = mpxSolve(texture(u_mpxBelow, canvasUV), rgb, layerAlpha * u_mpxOpacity);
-            outColor = vec4(rgb, layerAlpha);`)
+            if (u_mpxView) {
+                // canvasColor and rgb are what the layers show: store the colour that,
+                // laid plainly over the layers below, shows rgb.
+                float opacity = max(u_mpxOpacity, 0.0001);
+                vec4 baked = mpxBake(texture(u_mpxBelow, canvasUV), rgb, alpha, layerAlpha * opacity);
+                outColor = vec4(baked.rgb, min(baked.a / opacity, 1.0));
+            } else outColor = vec4(rgb, layerAlpha);`)
             .replaceAll('texture(u_canvasTexture, ', 'mpxView(');
         const canvasRead = 'vec4 canvasColor = mpxView(canvasUV);';
-        if (!patched.includes(canvasRead) || !patched.includes('mpxSolve(') || !patched.includes('vec4 sampleSmudgeColor('))
+        if (!patched.includes(canvasRead) || !patched.includes('mpxBake(') || !patched.includes('vec4 sampleSmudgeColor('))
             throw new Error('Brush shader no longer matches the layer view patch');
         return patched
             .replace(canvasRead, canvasRead + '\n            vec4 mpxLayer = texture(u_canvasTexture, canvasUV);')
@@ -46,25 +49,23 @@ function __mpxCoverageShader(source) {
         vec4 mpxView(vec2 uv) {
             vec4 layer = texture(u_canvasTexture, uv);
             if (!u_mpxView) return layer;
-            return mpxComposite(texture(u_mpxBelow, uv), layer, layer.a * u_mpxOpacity, true);
+            return mpxComposite(texture(u_mpxBelow, uv), layer, layer.a * u_mpxOpacity, false);
         }
-        // The pigment that, laid at coverage a over below, shows target. KM
-        // mixing has no closed-form inverse: secant steps along the error.
-        vec3 mpxSolve(vec4 below, vec3 target, float a) {
-            if (below.a <= 0.0 || a >= 1.0) return target;
-            vec3 p = target;
-            for (int i = 0; i < 6; i++) {
-                vec3 shown = mpxComposite(below, vec4(p, 1.0), a, true).rgb;
-                vec3 e = target - shown;
-                float len = length(e);
-                if (len < 0.0005) break;
-                vec3 d = clamp(p + e / len * 0.02, 0.0, 1.0) - p;
-                float dd = dot(d, d);
-                if (dd < 1e-10) break;
-                float gain = dot(mpxComposite(below, vec4(p + d, 1.0), a, true).rgb - shown, d) / dd;
-                p = clamp(p + e / max(gain, 0.02), 0.0, 1.0);
-            }
-            return p;
+        // Colour and coverage that, laid plainly over below, show (rgb, alpha).
+        // "Over" is linear in premultiplied colour, so this is exact: coverage
+        // starts at the stroke's own (e0) and rises only as far as needed to keep
+        // the stored colour within 0..1, or to reach alpha over a translucent below.
+        vec4 mpxBake(vec4 below, vec3 rgb, float alpha, float e0) {
+            if (below.a <= 0.0) return vec4(rgb, e0);
+            vec3 t = rgb * alpha;
+            vec3 b = below.rgb * below.a;
+            float e = e0;
+            if (below.a < 1.0) e = max(e, (alpha - below.a) / (1.0 - below.a));
+            vec3 up = mix(vec3(0.0), (t - b) / max(1.0 - b, 0.0001), step(b + 0.00001, t));
+            vec3 down = mix(vec3(0.0), 1.0 - t / max(b, 0.0001), step(t + 0.00001, b));
+            e = clamp(max(e, max(max(up.r, up.g), max(up.b, max(down.r, max(down.g, down.b))))), 0.0, 1.0);
+            if (e <= 0.0) return vec4(rgb, 0.0);
+            return vec4(clamp((t - b * (1.0 - e)) / e, 0.0, 1.0), e);
         }
         vec4 sampleSmudgeColor(`);
     }
@@ -105,8 +106,15 @@ BaseWebGLPainter.prototype.flushNow = function () { this.flush(); };
 function __mpxBlankLayer() {
     const id = ++__mpxLayerSequence;
     return { id, name: I18N.getLang() === 'zh' ? '图层 ' + id : 'Layer ' + id,
-        visible: true, locked: false, opacity: 1, spectral: false, pushBelow: true, pixels: null };
+        visible: true, locked: false, opacity: 1, mix: 'normal', pixels: null };
 }
+
+// How a layer meets the layers below it:
+//   normal  painted on its own, laid over them plainly;
+//   km      painted on its own, its pigment mixed into them by KM when shown;
+//   push    the brush paints on what they show together, as on one canvas, and the
+//           layer keeps the resulting colours, laid over them plainly.
+const __mpxMixModes = ['normal', 'km', 'push'];
 
 function __mpxLayerState(paint) {
     if (!paint._mpxLayers) {
@@ -230,7 +238,12 @@ function __mpxEditLayers(action, id, value) {
         case 'move': state.layers.splice(index, 1); state.layers.splice(value, 0, layer); break;
         case 'rename': layer.name = value.trim().slice(0, 64); break;
         case 'opacity': layer.opacity = value; break;
-        case 'visible': case 'locked': case 'spectral': case 'pushBelow': layer[action] = !layer[action]; break;
+        case 'visible': case 'locked': layer[action] = !layer[action]; break;
+        case 'mix':
+            if (!__mpxMixModes.includes(value)) throw new Error('Unknown layer mix: ' + value);
+            if (layer.mix === value) return false;
+            layer.mix = value;
+            break;
         default: return false;
     }
     if (state.active !== previous || action === 'visible' || action === 'locked') __mpxLoadActiveLayer(paint);
@@ -288,7 +301,7 @@ Object.assign(KMWebGLPainter.prototype, {
 });
 
 // One layer over another. `a` is the upper layer's coverage after its opacity.
-// A spectral layer deposits the way a brush does on its own layer: coverage a
+// A km layer deposits the way a brush does on its own layer: coverage a
 // mixes the upper pigment into the lower by KM, and where paper still showed the
 // upper pigment lands alone. Needs km_mix in scope.
 const __mpxCompositeGLSL = `
@@ -421,7 +434,7 @@ function __mpxBeginComposite(paint) {
     // Never drawn into, so it keeps the zeros WebGL initialises textures with.
     const empty = targets[2];
     const keyOf = list => list.map(layer =>
-        `${layer.id}:${__mpxPixelToken(layer.pixels)}:${layer.opacity}:${layer.spectral}`).join('|');
+        `${layer.id}:${__mpxPixelToken(layer.pixels)}:${layer.opacity}:${layer.mix === 'km'}`).join('|');
 
     // Draws `list` over `base` into `out`, alternating scratch targets 0 and 1
     // so that no pass samples the texture it writes.
@@ -439,7 +452,7 @@ function __mpxBeginComposite(paint) {
                 ? paint.textures.canvas : __mpxLayerTexture(paint, gpu, layer)));
             gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
             gl.uniform1f(uniforms.opacity, layer.opacity);
-            gl.uniform1i(uniforms.spectral, !!layer.spectral);
+            gl.uniform1i(uniforms.spectral, layer.mix === 'km');
             gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
             source = target.texture;
         });
@@ -458,9 +471,9 @@ function __mpxBeginComposite(paint) {
 }
 
 // Composites every visible layer onto paper. Layers below the active one cannot
-// change while it is painted, so their stack is kept in a texture. A spectral layer
+// change while it is painted, so their stack is kept in a texture. A km layer
 // above must mix with the exact pigment beneath it, active layer included, so it is
-// drawn each frame; the plain layers over the topmost spectral one are kept in a
+// drawn each frame; the plain layers over the topmost km one are kept in a
 // texture too, since plain "over" is associative.
 function __mpxComposite(paint) {
     const gl = paint.gl;
@@ -469,10 +482,10 @@ function __mpxComposite(paint) {
     const { targets, uniforms } = gpu;
     let result = below.length ? cache(gpu.below, below) : empty;
     if (split >= 0) {
-        const plainFrom = above.findLastIndex(layer => layer.spectral) + 1;
+        const plainFrom = above.findLastIndex(layer => layer.mix === 'km') + 1;
         const tail = [shown[split], ...above.slice(0, plainFrom)];
         const plain = above.slice(plainFrom);
-        if (plain.length) tail.push({ texture: cache(gpu.above, plain), opacity: 1, spectral: false });
+        if (plain.length) tail.push({ texture: cache(gpu.above, plain), opacity: 1, mix: 'normal' });
         result = stack(tail, result, targets[3]);
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -502,14 +515,14 @@ KMWebGLPainter.prototype.flushNow = function () {
     __mpxComposite(this);
 };
 
-// On a spectral layer the brush sees the visible layers below together with its
-// own: it mixes and smears exactly as on a single canvas, then stores on its layer
-// the pigment that composites to that result (see mpxSolve in the brush shader).
+// On a push layer the brush sees the visible layers below together with its own:
+// it mixes and smears exactly as on a single canvas, then stores on its layer the
+// colour that, laid over them, shows that result (mpxBake in the brush shader).
 function __mpxBrushView(paint) {
     if (!paint._mpxLayers || !paint.textures.lut) return null;
     const layout = __mpxLayout(paint);
     const layer = layout.shown[layout.split];
-    if (!layer?.spectral || !layer.pushBelow || !layout.below.length) return null;
+    if (layer?.mix !== 'push' || !layout.below.length) return null;
     const { gpu, cache } = __mpxBeginComposite(paint);
     return { texture: cache(gpu.below, layout.below), opacity: layer.opacity };
 }
@@ -693,7 +706,7 @@ function __mpxProject() {
 function __mpxAssembleProject(paint) {
     const { width, height } = paint.canvas;
     const { layers, active } = paint._mpxLayers;
-    return { version: 1, width, height, active, savedAt: Date.now(),
+    return { version: __mpxProjectVersion, width, height, active, savedAt: Date.now(),
         layers: layers.map(({ pixels, ...layer }) => ({ ...layer, png: __mpxEncodeLayer(pixels, width, height) })) };
 }
 
@@ -731,18 +744,35 @@ function __mpxReadLayerImage(url, width, height) {
     });
 }
 
+// Version 2 replaced the layer flags `spectral` and `pushBelow` with `mix`.
+const __mpxProjectVersion = 2;
+
+// Brings a layer of any supported version to the current fields, or throws.
+function __mpxMigrateLayer(layer, version) {
+    if (version === 2) {
+        if (!__mpxMixModes.includes(layer.mix)) throw new Error('Invalid layer mix');
+        return layer;
+    }
+    // Version 1 stored on its spectral layers pigment meant to be KM-mixed when shown
+    // (push strokes included), so they stay km and look exactly as before.
+    const { spectral, pushBelow, ...rest } = layer;
+    if (typeof spectral !== 'boolean' || (pushBelow !== undefined && typeof pushBelow !== 'boolean'))
+        throw new Error('Invalid layer');
+    return { ...rest, mix: spectral ? 'km' : 'normal' };
+}
+
 async function __mpxDecodeProject(project, width, height) {
     const { version, width: w, height: h, active, layers } = project;
-    if (version !== 1 || !Number.isInteger(w) || !Number.isInteger(h) ||
+    if ((version !== 1 && version !== 2) || !Number.isInteger(w) || !Number.isInteger(h) ||
         w < 1 || h < 1 || w > 4096 || h > 4096 ||
         !Array.isArray(layers) || !layers.length || layers.length > __mpxLayerLimit ||
         new Set(layers.map(layer => layer.id)).size !== layers.length ||
         !layers.some(layer => layer.id === active)) throw new Error('Invalid layered project');
     const decoded = [];
-    // Projects saved before pushBelow existed lack the field; it was always on then.
-    for (const { id, name, visible, locked, opacity, spectral, pushBelow = true, png } of layers) {
+    for (const layer of layers) {
+        const { id, name, visible, locked, opacity, mix, png } = __mpxMigrateLayer(layer, version);
         if (!Number.isSafeInteger(id) || id < 1 || typeof name !== 'string' ||
-            typeof visible !== 'boolean' || typeof locked !== 'boolean' || typeof spectral !== 'boolean' || typeof pushBelow !== 'boolean' ||
+            typeof visible !== 'boolean' || typeof locked !== 'boolean' ||
             !Number.isFinite(opacity) || opacity < 0 || opacity > 1 ||
             (png !== null && !/^data:image\/png;base64,/.test(png))) throw new Error('Invalid layer');
         let pixels = null;
@@ -758,7 +788,7 @@ async function __mpxDecodeProject(project, width, height) {
                 }
             }
         }
-        decoded.push({ id, name: name.slice(0, 64), visible, locked, opacity, spectral, pushBelow,
+        decoded.push({ id, name: name.slice(0, 64), visible, locked, opacity, mix,
             pixels: __mpxResampleLayer(pixels, w, h, width, height) });
     }
     return { active, layers: decoded };
