@@ -10810,15 +10810,20 @@ function __mpxLayerGPU(paint) {
                 return;
             }
             vec4 above = texelFetch(u_above, p, 0);
-            // Above and below coverage partition into disjoint areas. Only the
-            // overlap mixes pigments. Opacity scales coverage, not concentration.
             float a = above.a * u_opacity;
             float b = below.a;
             float alpha = a + b * (1.0 - a);
-            vec3 overlap = above.rgb;
-            if (u_spectral && a * b > 0.0 && any(notEqual(above.rgb, below.rgb)))
-                overlap = km_mix(below.rgb, above.rgb, 0.5);
-            vec3 rgb = (above.rgb * a * (1.0 - b) + below.rgb * b * (1.0 - a) + overlap * a * b) / max(alpha, 0.0001);
+            if (alpha <= 0.0) { color = vec4(0.0); return; }
+            vec3 rgb;
+            if (u_spectral && a > 0.0 && b > 0.0 && any(notEqual(above.rgb, below.rgb))) {
+                // The same deposit a brush makes on its own layer: coverage a mixes
+                // the upper pigment into the lower by KM, and where paper still
+                // showed the upper pigment lands alone. One stroke painted on a
+                // layer above therefore matches that stroke painted on the layer.
+                rgb = mix(above.rgb, km_mix(below.rgb, above.rgb, a), b / alpha);
+            } else {
+                rgb = (above.rgb * a + below.rgb * b * (1.0 - a)) / alpha;
+            }
             color = vec4(rgb, alpha);
         }`);
     if (!vs || !fs) throw new Error('Layer compositor shader compilation failed');
