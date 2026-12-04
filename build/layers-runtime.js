@@ -1,8 +1,8 @@
 // Paint passes edit straight RGBA in the active texture pair. Paper is introduced
 // only by the final display pass, after all pigment layers have been combined.
 function __mpxCoverageShader(source) {
-    if (source.includes('vec3 km_mix(')) {
-        return source
+    if (source.includes('vec3 km_mix(') && source.includes('uniform sampler2D u_canvasTexture;')) {
+        const patched = source
             .replace('vec3 sampleSmudgeColor(', 'vec4 sampleSmudgeColor(')
             .replace(/vec3 (s0?) = texture\(u_canvasTexture, (uv0?)\)\.rgb;/g,
                 'vec4 $1 = texture(u_canvasTexture, $2);')
@@ -24,8 +24,49 @@ function __mpxCoverageShader(source) {
             float alpha = coverage + canvasColor.a * (1.0 - coverage);
             // The existing same-layer KM result applies where pigment already
             // exists. Newly covered area contributes the source pigment alone.
-            vec3 rgb = mix(activeColor, finalColor, canvasColor.a / alpha);
-            outColor = vec4(clamp(rgb, 0.0, 1.0), alpha);`);
+            vec3 rgb = clamp(mix(activeColor, finalColor, canvasColor.a / alpha), 0.0, 1.0);
+            // With the layer view, canvasColor and rgb are what the layers show;
+            // store what this layer must hold for the composite to show rgb.
+            float layerAlpha = coverage + mpxLayer.a * (1.0 - coverage);
+            if (u_mpxView) rgb = mpxSolve(texture(u_mpxBelow, canvasUV), rgb, layerAlpha * u_mpxOpacity);
+            outColor = vec4(rgb, layerAlpha);`)
+            .replaceAll('texture(u_canvasTexture, ', 'mpxView(');
+        const canvasRead = 'vec4 canvasColor = mpxView(canvasUV);';
+        if (!patched.includes(canvasRead) || !patched.includes('mpxSolve(') || !patched.includes('vec4 sampleSmudgeColor('))
+            throw new Error('Brush shader no longer matches the layer view patch');
+        return patched
+            .replace(canvasRead, canvasRead + '\n            vec4 mpxLayer = texture(u_canvasTexture, canvasUV);')
+            // Smudge sampling reads the view and precedes km_mix, hence the prototype.
+            .replace('vec4 sampleSmudgeColor(', `
+        vec3 km_mix(vec3 c1, vec3 c2, float t);
+        uniform sampler2D u_mpxBelow;
+        uniform bool u_mpxView;
+        uniform float u_mpxOpacity;
+        ${__mpxCompositeGLSL}
+        vec4 mpxView(vec2 uv) {
+            vec4 layer = texture(u_canvasTexture, uv);
+            if (!u_mpxView) return layer;
+            return mpxComposite(texture(u_mpxBelow, uv), layer, layer.a * u_mpxOpacity, true);
+        }
+        // The pigment that, laid at coverage a over below, shows target. KM
+        // mixing has no closed-form inverse: secant steps along the error.
+        vec3 mpxSolve(vec4 below, vec3 target, float a) {
+            if (below.a <= 0.0 || a >= 1.0) return target;
+            vec3 p = target;
+            for (int i = 0; i < 6; i++) {
+                vec3 shown = mpxComposite(below, vec4(p, 1.0), a, true).rgb;
+                vec3 e = target - shown;
+                float len = length(e);
+                if (len < 0.0005) break;
+                vec3 d = clamp(p + e / len * 0.02, 0.0, 1.0) - p;
+                float dd = dot(d, d);
+                if (dd < 1e-10) break;
+                float gain = dot(mpxComposite(below, vec4(p + d, 1.0), a, true).rgb - shown, d) / dd;
+                p = clamp(p + e / max(gain, 0.02), 0.0, 1.0);
+            }
+            return p;
+        }
+        vec4 sampleSmudgeColor(`);
     }
     if (source.includes('vec3 deposited = mix(canvas.rgb')) {
         return source.replace('outColor = vec4(outRGB, 1.0);',
@@ -244,6 +285,20 @@ Object.assign(KMWebGLPainter.prototype, {
     },
 });
 
+// One layer over another. `a` is the upper layer's coverage after its opacity.
+// A spectral layer deposits the way a brush does on its own layer: coverage a
+// mixes the upper pigment into the lower by KM, and where paper still showed the
+// upper pigment lands alone. Needs km_mix in scope.
+const __mpxCompositeGLSL = `
+        vec4 mpxComposite(vec4 below, vec4 above, float a, bool spectral) {
+            float b = below.a;
+            float alpha = a + b * (1.0 - a);
+            if (alpha <= 0.0) return vec4(0.0);
+            if (spectral && a > 0.0 && b > 0.0 && any(notEqual(above.rgb, below.rgb)))
+                return vec4(mix(above.rgb, km_mix(below.rgb, above.rgb, a), b / alpha), alpha);
+            return vec4((above.rgb * a + below.rgb * b * (1.0 - a)) / alpha, alpha);
+        }`;
+
 function __mpxLayerGPU(paint) {
     if (paint._mpxLayerGpu) return paint._mpxLayerGpu;
     const gl = paint.gl;
@@ -271,22 +326,8 @@ function __mpxLayerGPU(paint) {
                 return;
             }
             vec4 above = texelFetch(u_above, p, 0);
-            float a = above.a * u_opacity;
-            float b = below.a;
-            float alpha = a + b * (1.0 - a);
-            if (alpha <= 0.0) { color = vec4(0.0); return; }
-            vec3 rgb;
-            if (u_spectral && a > 0.0 && b > 0.0 && any(notEqual(above.rgb, below.rgb))) {
-                // The same deposit a brush makes on its own layer: coverage a mixes
-                // the upper pigment into the lower by KM, and where paper still
-                // showed the upper pigment lands alone. One stroke painted on a
-                // layer above therefore matches that stroke painted on the layer.
-                rgb = mix(above.rgb, km_mix(below.rgb, above.rgb, a), b / alpha);
-            } else {
-                rgb = (above.rgb * a + below.rgb * b * (1.0 - a)) / alpha;
-            }
-            color = vec4(rgb, alpha);
-        }`);
+            color = mpxComposite(below, above, above.a * u_opacity, u_spectral);
+        }`.replace('void main()', __mpxCompositeGLSL + '\n        void main()'));
     if (!vs || !fs) throw new Error('Layer compositor shader compilation failed');
     const program = paint.createProgram(vs, fs);
     gl.deleteShader(vs);
@@ -303,6 +344,9 @@ function __mpxLayerGPU(paint) {
 function __mpxLayerTarget(paint) {
     const gl = paint.gl;
     const texture = paint.createEmptyTexture(paint.canvas.width, paint.canvas.height);
+    // Brush smear samples these between texels; straight RGBA must not interpolate.
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     const framebuffer = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
@@ -333,11 +377,17 @@ function __mpxLayerTexture(paint, gpu, layer) {
     return gpu.cached.get(layer.id).texture;
 }
 
-// Composites every visible layer onto paper. Layers below the active one cannot
-// change while it is painted, so their stack is kept in a texture. Layers above
-// are kept too when none mixes spectrally: plain "over" is associative, while a
-// spectral layer must mix with the exact pigment beneath it, active layer included.
-function __mpxComposite(paint) {
+function __mpxLayout(paint) {
+    const { layers, active } = paint._mpxLayers;
+    const shown = layers.filter(layer => layer.visible && layer.opacity && (layer.id === active || layer.pixels));
+    const split = shown.findIndex(layer => layer.id === active);
+    return { shown, split, below: split < 0 ? shown : shown.slice(0, split),
+        above: split < 0 ? [] : shown.slice(split + 1) };
+}
+
+// Binds the compositor program and returns `stack` (draw layers over a base) and
+// `cache` (a stack kept in a target until its layers change).
+function __mpxBeginComposite(paint) {
     const gl = paint.gl;
     const { layers, active } = paint._mpxLayers;
     const gpu = __mpxLayerGPU(paint);
@@ -366,14 +416,8 @@ function __mpxComposite(paint) {
     bind(2, gl.TEXTURE_3D, paint.textures.lut);
     gl.uniform1i(uniforms.paper, 0);
 
+    // Never drawn into, so it keeps the zeros WebGL initialises textures with.
     const empty = targets[2];
-    gl.bindFramebuffer(gl.FRAMEBUFFER, empty.framebuffer);
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    const shown = layers.filter(layer => layer.visible && layer.opacity && (layer.id === active || layer.pixels));
-    const split = shown.findIndex(layer => layer.id === active);
-    const below = split < 0 ? shown : shown.slice(0, split);
-    const above = split < 0 ? [] : shown.slice(split + 1);
     const keyOf = list => list.map(layer =>
         `${layer.id}:${__mpxPixelToken(layer.pixels)}:${layer.opacity}:${layer.spectral}`).join('|');
 
@@ -408,8 +452,19 @@ function __mpxComposite(paint) {
         }
         return target.texture;
     };
+    return { gpu, bind, stack, cache, empty: empty.texture };
+}
 
-    let result = below.length ? cache(gpu.below, below) : empty.texture;
+// Composites every visible layer onto paper. Layers below the active one cannot
+// change while it is painted, so their stack is kept in a texture. Layers above
+// are kept too when none mixes spectrally: plain "over" is associative, while a
+// spectral layer must mix with the exact pigment beneath it, active layer included.
+function __mpxComposite(paint) {
+    const gl = paint.gl;
+    const { gpu, bind, stack, cache, empty } = __mpxBeginComposite(paint);
+    const { shown, split, below, above } = __mpxLayout(paint);
+    const { targets, uniforms } = gpu;
+    let result = below.length ? cache(gpu.below, below) : empty;
     if (split >= 0) {
         const tail = [shown[split]];
         if (above.length && !above.some(layer => layer.spectral)) {
@@ -442,6 +497,51 @@ KMWebGLPainter.prototype.flushNow = function () {
     this._mpxFlushFrame = 0;
     if (!this._mpxLayers || !this.textures.lut) return __mpxOriginalFlush.call(this);
     __mpxComposite(this);
+};
+
+// On a spectral layer the brush sees the visible layers below together with its
+// own: it mixes and smears exactly as on a single canvas, then stores on its layer
+// the pigment that composites to that result (see mpxSolve in the brush shader).
+function __mpxBrushView(paint) {
+    if (!paint._mpxLayers || !paint.textures.lut) return null;
+    const layout = __mpxLayout(paint);
+    const layer = layout.shown[layout.split];
+    if (!layer?.spectral || !layout.below.length) return null;
+    const { gpu, cache } = __mpxBeginComposite(paint);
+    return { texture: cache(gpu.below, layout.below), opacity: layer.opacity };
+}
+
+const __mpxViewUnit = 9;
+const __mpxOriginalDrawBrush = KMWebGLPainter.prototype.drawBrush;
+KMWebGLPainter.prototype.drawBrush = function (...args) {
+    const gl = this.gl;
+    const view = __mpxBrushView(this);
+    if (this._mpxViewProgram !== this.program) {
+        const at = name => gl.getUniformLocation(this.program, name);
+        this._mpxViewLoc = { on: at('u_mpxView'), below: at('u_mpxBelow'), opacity: at('u_mpxOpacity') };
+        if (!this._mpxViewLoc.on) throw new Error('Brush shader lacks the layer view');
+        this._mpxViewProgram = this.program;
+    }
+    const loc = this._mpxViewLoc;
+    gl.useProgram(this.program);
+    gl.uniform1i(loc.on, view ? 1 : 0);
+    if (!view) return __mpxOriginalDrawBrush.apply(this, args);
+    gl.uniform1i(loc.below, __mpxViewUnit);
+    gl.uniform1f(loc.opacity, view.opacity);
+    gl.activeTexture(gl.TEXTURE0 + __mpxViewUnit);
+    gl.bindTexture(gl.TEXTURE_2D, view.texture);
+    // drawBrush binds its copy target on whatever unit is active.
+    gl.activeTexture(gl.TEXTURE0);
+    try {
+        return __mpxOriginalDrawBrush.apply(this, args);
+    } finally {
+        const unit = gl.getParameter(gl.ACTIVE_TEXTURE);
+        gl.activeTexture(gl.TEXTURE0 + __mpxViewUnit);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.activeTexture(unit);
+        gl.useProgram(this.program);
+        gl.uniform1i(loc.on, 0);
+    }
 };
 
 KMWebGLPainter.prototype.readPixelByte = function (x, y) {
