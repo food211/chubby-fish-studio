@@ -177,6 +177,13 @@ try {
   await edit('opacity', bottom, 0)
   assert.deepEqual(await sample(), onWhite)
   await edit('opacity', bottom, 1)
+  // With the lower layer active, the upper stack goes through the composite cache
+  // when it has no spectral layer, and is drawn live when it does.
+  assert.deepEqual(await sample(), km)
+  await edit('spectral', top)
+  assert.deepEqual(await sample(), normal)
+  await edit('spectral', top)
+  assert.deepEqual(await sample(), km)
   await ui('select-' + top).click()
   assert.deepEqual(await sample(), km)
   assert.deepEqual(await raster(), yellow)

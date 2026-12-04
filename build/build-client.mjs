@@ -519,7 +519,7 @@ function __mpxSample(points) {
     if (!livePainter) return [];
     const width = mixCanvas.width;
     const height = mixCanvas.height;
-    try { if (typeof livePainter.flush === 'function') livePainter.flush(); } catch (_error) {}
+    livePainter.flushNow();
     const out = [];
     for (const point of Array.isArray(points) ? points.slice(0, 24) : []) {
         const rawX = Array.isArray(point) ? Number(point[0]) : Number(point && point.x);
@@ -905,7 +905,7 @@ return {
         // Commit whatever the painter still has queued, so a capture cannot read a
         // framebuffer that is one frame behind the strokes the state already reports.
         const livePainter = __mpxPainter();
-        if (livePainter && typeof livePainter.flush === 'function') livePainter.flush();
+        if (livePainter) livePainter.flushNow();
     },
     el: mixCanvas,
     snapshot: __mpxSnapshot,

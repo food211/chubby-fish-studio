@@ -56,6 +56,8 @@ const __mpxOriginalFlush = BaseWebGLPainter.prototype.flush;
 const __mpxOriginalRead = BaseWebGLPainter.prototype.readPixelRegion;
 const __mpxOriginalDispose = BaseWebGLPainter.prototype.dispose;
 const __mpxOriginalSetupTextures = BaseWebGLPainter.prototype.setupTextures;
+// The plain painter blits synchronously; the layered one overrides both below.
+BaseWebGLPainter.prototype.flushNow = function () { this.flush(); };
 
 function __mpxBlankLayer() {
     const id = ++__mpxLayerSequence;
@@ -76,9 +78,22 @@ function __mpxCaptureLayer(paint) {
     const layer = state.layers.find(({ id }) => id === state.active);
     const { width, height } = paint.canvas;
     const pixels = __mpxOriginalRead.call(paint, 0, 0, width, height);
-    if (layer.pixels?.every((value, index) => value === pixels[index])) return;
-    if (!layer.pixels && pixels.every(value => value === 0)) return;
+    if (layer.pixels ? __mpxSamePixels(layer.pixels, pixels) : __mpxBlankPixels(pixels)) return;
     layer.pixels = pixels;
+}
+
+// Whole-canvas comparisons run on every stroke end; compare a texel per step.
+const __mpxWords = pixels => new Uint32Array(pixels.buffer, pixels.byteOffset, pixels.length >> 2);
+function __mpxSamePixels(a, b) {
+    if (a.length !== b.length) return false;
+    const x = __mpxWords(a), y = __mpxWords(b);
+    for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+    return true;
+}
+function __mpxBlankPixels(pixels) {
+    const words = __mpxWords(pixels);
+    for (let i = 0; i < words.length; i++) if (words[i]) return false;
+    return true;
 }
 
 function __mpxLayerInfo() {
@@ -219,7 +234,9 @@ Object.assign(KMWebGLPainter.prototype, {
         const gpu = this._mpxLayerGpu;
         if (gpu) {
             const gl = this.gl;
-            gpu.targets.forEach(({ framebuffer, texture }) => { gl.deleteFramebuffer(framebuffer); gl.deleteTexture(texture); });
+            if (this._mpxFlushFrame) cancelAnimationFrame(this._mpxFlushFrame);
+            this._mpxFlushFrame = 0;
+            [...gpu.targets, gpu.below, gpu.above].forEach(({ framebuffer, texture }) => { gl.deleteFramebuffer(framebuffer); gl.deleteTexture(texture); });
             gpu.cached.forEach(({ texture }) => gl.deleteTexture(texture));
             gl.deleteProgram(gpu.program);
         }
@@ -270,35 +287,68 @@ function __mpxLayerGPU(paint) {
     gl.deleteShader(vs);
     gl.deleteShader(fs);
     if (!program) throw new Error('Layer compositor program link failed');
-    const targets = [0, 1].map(() => {
-        const texture = paint.createEmptyTexture(paint.canvas.width, paint.canvas.height);
-        const framebuffer = gl.createFramebuffer();
-        gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
-        return { texture, framebuffer };
-    });
+    // 0 and 1 ping-pong, 2 stays transparent, 3 holds the finished stack.
+    const targets = [0, 1, 2, 3].map(() => __mpxLayerTarget(paint));
     const uniforms = Object.fromEntries(['below', 'above', 'lut', 'opacity', 'spectral', 'paper']
         .map(name => [name, gl.getUniformLocation(program, 'u_' + name)]));
-    return paint._mpxLayerGpu = { program, targets, uniforms, cached: new Map() };
+    return paint._mpxLayerGpu = { program, targets, uniforms, cached: new Map(),
+        below: __mpxLayerTarget(paint), above: __mpxLayerTarget(paint) };
 }
 
-KMWebGLPainter.prototype.flush = function () {
-    if (!this._mpxLayers || !this.textures.lut) return __mpxOriginalFlush.call(this);
-    const gl = this.gl;
-    const { layers, active } = this._mpxLayers;
-    const { program, targets, uniforms, cached } = __mpxLayerGPU(this);
+function __mpxLayerTarget(paint) {
+    const gl = paint.gl;
+    const texture = paint.createEmptyTexture(paint.canvas.width, paint.canvas.height);
+    const framebuffer = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+    return { texture, framebuffer, key: null };
+}
+
+// Pixel buffers are replaced, never edited in place, so identity names a version.
+const __mpxPixelTokens = new WeakMap();
+let __mpxPixelSerial = 0;
+function __mpxPixelToken(pixels) {
+    if (!pixels) return 0;
+    if (!__mpxPixelTokens.has(pixels)) __mpxPixelTokens.set(pixels, ++__mpxPixelSerial);
+    return __mpxPixelTokens.get(pixels);
+}
+
+function __mpxLayerTexture(paint, gpu, layer) {
+    if (!gpu.cached.has(layer.id)) {
+        const gl = paint.gl;
+        const { width, height } = paint.canvas;
+        const texture = paint.createEmptyTexture(width, height);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, layer.pixels);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gpu.cached.set(layer.id, { texture, pixels: layer.pixels });
+    }
+    return gpu.cached.get(layer.id).texture;
+}
+
+// Composites every visible layer onto paper. Layers below the active one cannot
+// change while it is painted, so their stack is kept in a texture. Layers above
+// are kept too when none mixes spectrally: plain "over" is associative, while a
+// spectral layer must mix with the exact pigment beneath it, active layer included.
+function __mpxComposite(paint) {
+    const gl = paint.gl;
+    const { layers, active } = paint._mpxLayers;
+    const gpu = __mpxLayerGPU(paint);
+    const { program, targets, uniforms, cached } = gpu;
     for (const [id, item] of cached) {
         if (id === active || !layers.some(layer => layer.id === id && layer.pixels === item.pixels)) {
             gl.deleteTexture(item.texture);
             cached.delete(id);
         }
     }
-    const { width, height } = this.canvas;
+    const { width, height } = paint.canvas;
     gl.useProgram(program);
     gl.viewport(0, 0, width, height);
-    this._disableAllVertexAttribs();
+    paint._disableAllVertexAttribs();
     const pos = gl.getAttribLocation(program, 'a_pos');
-    gl.bindBuffer(gl.ARRAY_BUFFER, this._blitBuffer);
+    gl.bindBuffer(gl.ARRAY_BUFFER, paint._blitBuffer);
     gl.enableVertexAttribArray(pos);
     gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 0, 0);
     const bind = (unit, target, texture) => {
@@ -308,45 +358,89 @@ KMWebGLPainter.prototype.flush = function () {
     gl.uniform1i(uniforms.below, 0);
     gl.uniform1i(uniforms.above, 1);
     gl.uniform1i(uniforms.lut, 2);
-    bind(2, gl.TEXTURE_3D, this.textures.lut);
-    let current = 0;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, targets[current].framebuffer);
+    bind(2, gl.TEXTURE_3D, paint.textures.lut);
+    gl.uniform1i(uniforms.paper, 0);
+
+    const empty = targets[2];
+    gl.bindFramebuffer(gl.FRAMEBUFFER, empty.framebuffer);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.uniform1i(uniforms.paper, 0);
-    for (const layer of layers) {
-        if (!layer.visible || !layer.opacity) continue;
-        let texture = this.textures.canvas;
-        if (layer.id !== active) {
-            if (!layer.pixels) continue;
-            if (!cached.has(layer.id)) {
-                texture = this.createEmptyTexture(width, height);
-                bind(1, gl.TEXTURE_2D, texture);
-                gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, layer.pixels);
-                gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-                cached.set(layer.id, { texture, pixels: layer.pixels });
-            }
-            texture = cached.get(layer.id).texture;
+    const shown = layers.filter(layer => layer.visible && layer.opacity && (layer.id === active || layer.pixels));
+    const split = shown.findIndex(layer => layer.id === active);
+    const below = split < 0 ? shown : shown.slice(0, split);
+    const above = split < 0 ? [] : shown.slice(split + 1);
+    const keyOf = list => list.map(layer =>
+        `${layer.id}:${__mpxPixelToken(layer.pixels)}:${layer.opacity}:${layer.spectral}`).join('|');
+
+    // Draws `list` over `base` into `out`, alternating scratch targets 0 and 1
+    // so that no pass samples the texture it writes.
+    let ping = 0;
+    const stack = (list, base, out) => {
+        let source = base;
+        list.forEach((layer, index) => {
+            let target = out;
+            if (index < list.length - 1) {
+                if (targets[ping].texture === source) ping = 1 - ping;
+                target = targets[ping];
+            } else if (out.texture === source) throw new Error('Layer composite feedback loop');
+            bind(0, gl.TEXTURE_2D, source);
+            bind(1, gl.TEXTURE_2D, layer.texture || (layer.id === active
+                ? paint.textures.canvas : __mpxLayerTexture(paint, gpu, layer)));
+            gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+            gl.uniform1f(uniforms.opacity, layer.opacity);
+            gl.uniform1i(uniforms.spectral, !!layer.spectral);
+            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+            source = target.texture;
+        });
+        return source;
+    };
+    const cache = (target, list) => {
+        const key = keyOf(list);
+        if (target.key !== key) {
+            target.key = null;
+            stack(list, empty.texture, target);
+            target.key = key;
         }
-        bind(0, gl.TEXTURE_2D, targets[current].texture);
-        bind(1, gl.TEXTURE_2D, texture);
-        current = 1 - current;
-        gl.bindFramebuffer(gl.FRAMEBUFFER, targets[current].framebuffer);
-        gl.uniform1f(uniforms.opacity, layer.opacity);
-        gl.uniform1i(uniforms.spectral, layer.spectral);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        return target.texture;
+    };
+
+    let result = below.length ? cache(gpu.below, below) : empty.texture;
+    if (split >= 0) {
+        const tail = [shown[split]];
+        if (above.length && !above.some(layer => layer.spectral)) {
+            tail.push({ texture: cache(gpu.above, above), opacity: 1, spectral: false });
+        } else tail.push(...above);
+        result = stack(tail, result, targets[3]);
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    bind(0, gl.TEXTURE_2D, targets[current].texture);
+    bind(1, gl.TEXTURE_2D, null);
+    bind(0, gl.TEXTURE_2D, result);
     gl.uniform1i(uniforms.paper, 1);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    bind(1, gl.TEXTURE_2D, null);
     bind(0, gl.TEXTURE_2D, null);
+}
+
+// Painting asks for a flush after every pointer event and wet-paint tick, often
+// several per display frame, and only the last one is ever seen. So the layer
+// composite runs at most once per frame; readers that need pixels now use flushNow.
+KMWebGLPainter.prototype.flush = function () {
+    if (!this._mpxLayers || !this.textures.lut) return __mpxOriginalFlush.call(this);
+    if (this._mpxFlushFrame) return;
+    this._mpxFlushFrame = requestAnimationFrame(() => {
+        this._mpxFlushFrame = 0;
+        if (this._mpxLayers && this.gl && !this.gl.isContextLost()) __mpxComposite(this);
+    });
+};
+
+KMWebGLPainter.prototype.flushNow = function () {
+    if (this._mpxFlushFrame) cancelAnimationFrame(this._mpxFlushFrame);
+    this._mpxFlushFrame = 0;
+    if (!this._mpxLayers || !this.textures.lut) return __mpxOriginalFlush.call(this);
+    __mpxComposite(this);
 };
 
 KMWebGLPainter.prototype.readPixelByte = function (x, y) {
-    this.flush();
+    this.flushNow();
     const gl = this.gl;
     const pixel = new Uint8Array(4);
     gl.readPixels(x, this.canvas.height - y - 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
