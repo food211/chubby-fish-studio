@@ -310,6 +310,26 @@ try {
   assert(away(pushed) <= 12, `${pushed} vs ${band}`)
   assert(away(plain) > 60, `${plain} vs ${band}`)
 
+  // Switching layers does not change the picture: a translucent stroke looks the
+  // same whether its layer is active or composited from below.
+  assert((await brush('#d0207a', 25, [[200, 560], [520, 560]])).ok)
+  const look = () => page.evaluate(() => studio.api.sample([[300, 560], [450, 562]]).map(p => p.rgb))
+  const translucent = await page.evaluate(() => Array.from(window._painter.readPixelRegion(300, 560, 1, 1)))
+  assert(translucent[3] > 0 && translucent[3] < 255, `${translucent}`)
+  const painterLayer = (await state()).active
+  const asActive = await look()
+  await edit('add', painterLayer)
+  const other = (await state()).active
+  for (let round = 0; round < 4; round++) {
+    const fromBelow = await look()
+    for (let i = 0; i < asActive.length; i++) {
+      assert(fromBelow[i].every((x, k) => Math.abs(x - asActive[i][k]) <= 1), `round ${round}: ${fromBelow[i]} vs ${asActive[i]}`)
+    }
+    await edit('select', painterLayer)
+    assert.deepEqual(await look(), asActive)
+    await edit('select', other)
+  }
+
   // A layer edit made off the canvas (no pointerup) still reaches the host, and the
   // freshly painted layer, encoded by the worker, reloads losslessly from there.
   assert((await brush('#d0207a', 60, [[300, 480], [500, 470]])).ok)

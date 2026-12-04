@@ -381,9 +381,10 @@ function __mpxLayerTexture(paint, gpu, layer) {
     if (!gpu.cached.has(layer.id)) {
         const gl = paint.gl;
         const { width, height } = paint.canvas;
-        const texture = paint.createEmptyTexture(width, height);
+        // createEmptyTexture binds on the active unit; keep it off unit 0, which
+        // holds the stack beneath while compositing.
         gl.activeTexture(gl.TEXTURE1);
-        gl.bindTexture(gl.TEXTURE_2D, texture);
+        const texture = paint.createEmptyTexture(width, height);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, layer.pixels);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
@@ -447,9 +448,11 @@ function __mpxBeginComposite(paint) {
                 if (targets[ping].texture === source) ping = 1 - ping;
                 target = targets[ping];
             } else if (out.texture === source) throw new Error('Layer composite feedback loop');
+            // Resolve first: uploading a layer may change texture bindings.
+            const texture = layer.texture || (layer.id === active
+                ? paint.textures.canvas : __mpxLayerTexture(paint, gpu, layer));
             bind(0, gl.TEXTURE_2D, source);
-            bind(1, gl.TEXTURE_2D, layer.texture || (layer.id === active
-                ? paint.textures.canvas : __mpxLayerTexture(paint, gpu, layer)));
+            bind(1, gl.TEXTURE_2D, texture);
             gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
             gl.uniform1f(uniforms.opacity, layer.opacity);
             gl.uniform1i(uniforms.spectral, layer.mix === 'km');

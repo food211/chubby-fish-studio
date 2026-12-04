@@ -190,7 +190,7 @@
           }
         });
         files.append(
-          button(word('Save project', '保存项目'), word('Download editable layer project', '下载可编辑图层项目'),
+          button(word('Save project', '保存项目'), word('Save as an editable .cfs file, layers kept', '保存为可编辑的 .cfs 格式（保留图层）'),
             'export', () => {
               const project = api.project();
               if (!project) return;
@@ -201,7 +201,7 @@
               link.click();
               window.setTimeout(() => URL.revokeObjectURL(url), 5000);
             }),
-          button(word('Open project', '打开项目'), word('Open an editable layer project', '打开可编辑图层项目'),
+          button(word('Open project', '打开项目'), word('Open an editable .cfs file', '打开可编辑的 .cfs 文件'),
             'import', () => picker.click()),
           picker,
         );
