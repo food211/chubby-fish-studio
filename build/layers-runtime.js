@@ -92,7 +92,9 @@ const __mpxLayerHistoryBytes = 96 * 1024 * 1024;
 let __mpxLayerSequence = 0;
 let __mpxAgentPainting = false;
 let __mpxRestoringLayers = false;
-let __mpxOnLayers = () => {};
+// Layer panel and host sync both follow layer changes.
+const __mpxLayerListeners = new Set();
+const __mpxOnLayers = () => { for (const listener of __mpxLayerListeners) listener(); };
 const __mpxOriginalFlush = BaseWebGLPainter.prototype.flush;
 const __mpxOriginalRead = BaseWebGLPainter.prototype.readPixelRegion;
 const __mpxOriginalDispose = BaseWebGLPainter.prototype.dispose;
@@ -456,9 +458,10 @@ function __mpxBeginComposite(paint) {
 }
 
 // Composites every visible layer onto paper. Layers below the active one cannot
-// change while it is painted, so their stack is kept in a texture. Layers above
-// are kept too when none mixes spectrally: plain "over" is associative, while a
-// spectral layer must mix with the exact pigment beneath it, active layer included.
+// change while it is painted, so their stack is kept in a texture. A spectral layer
+// above must mix with the exact pigment beneath it, active layer included, so it is
+// drawn each frame; the plain layers over the topmost spectral one are kept in a
+// texture too, since plain "over" is associative.
 function __mpxComposite(paint) {
     const gl = paint.gl;
     const { gpu, bind, stack, cache, empty } = __mpxBeginComposite(paint);
@@ -466,10 +469,10 @@ function __mpxComposite(paint) {
     const { targets, uniforms } = gpu;
     let result = below.length ? cache(gpu.below, below) : empty;
     if (split >= 0) {
-        const tail = [shown[split]];
-        if (above.length && !above.some(layer => layer.spectral)) {
-            tail.push({ texture: cache(gpu.above, above), opacity: 1, spectral: false });
-        } else tail.push(...above);
+        const plainFrom = above.findLastIndex(layer => layer.spectral) + 1;
+        const tail = [shown[split], ...above.slice(0, plainFrom)];
+        const plain = above.slice(plainFrom);
+        if (plain.length) tail.push({ texture: cache(gpu.above, plain), opacity: 1, spectral: false });
         result = stack(tail, result, targets[3]);
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -552,9 +555,22 @@ KMWebGLPainter.prototype.readPixelByte = function (x, y) {
     return { r: pixel[0], g: pixel[1], b: pixel[2] };
 };
 
+// Exports what is on screen, every layer composited. The upstream versions read
+// the painting framebuffer, which with layers holds only the active layer.
 KMWebGLPainter.prototype.toDataURL = function (type, quality) {
-    this.flush();
+    this.flushNow();
     return this.canvas.toDataURL(type, quality);
+};
+KMWebGLPainter.prototype.toDataURLAsync = async function (type = 'image/webp', quality = 1.0) {
+    this.flushNow();
+    const blob = await new Promise((resolve, reject) => this.canvas.toBlob(
+        result => result ? resolve(result) : reject(new Error('Canvas export failed')), type, quality));
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(blob);
+    });
 };
 
 function __mpxLayerCanvas(pixels, width, height) {
@@ -583,6 +599,11 @@ const __mpxProjectKey = 'cfs_layers_v1';
 // This bypasses 2D canvas premultiplication, including for alpha = 1/255.
 // Whole texels are moved as little-endian words: RGBA bytes = R | G<<8 | B<<16 | A<<24.
 function __mpxPackLayer(pixels, width, height) {
+    return __mpxLayerCanvas(__mpxPackPixels(pixels, width, height), width * 2, height);
+}
+
+// Self-contained: it is also stringified into the encoder worker.
+function __mpxPackPixels(pixels, width, height) {
     const packed = new Uint8ClampedArray(width * height * 8);
     const src = new Uint32Array(pixels.buffer, pixels.byteOffset, width * height);
     const out = new Uint32Array(packed.buffer);
@@ -597,7 +618,7 @@ function __mpxPackLayer(pixels, width, height) {
             out[coverage + x] = a | (a << 8) | (a << 16) | 0xff000000;
         }
     }
-    return __mpxLayerCanvas(packed, width * 2, height);
+    return packed;
 }
 
 function __mpxEncodeLayer(pixels, width, height) {
@@ -608,18 +629,56 @@ function __mpxEncodeLayer(pixels, width, height) {
     return png;
 }
 
-// Same result as __mpxEncodeLayer, but PNG compression runs off the main thread.
+// Packing and PNG compression of a large canvas block the main thread for tens of
+// milliseconds (toBlob alone copies the bitmap synchronously), so they run in a worker.
+const __mpxEncoder = { worker: null, jobs: new Map(), next: 0 };
+
+function __mpxEncoderWorker() {
+    if (__mpxEncoder.worker) return __mpxEncoder.worker;
+    const source = `${__mpxPackPixels.toString()}
+self.onmessage = async ({ data: { id, pixels, width, height } }) => {
+    try {
+        const canvas = new OffscreenCanvas(width * 2, height);
+        canvas.getContext('2d').putImageData(new ImageData(__mpxPackPixels(pixels, width, height), width * 2, height), 0, 0);
+        const png = new FileReaderSync().readAsDataURL(await canvas.convertToBlob({ type: 'image/png' }));
+        self.postMessage({ id, png });
+    } catch (error) { self.postMessage({ id, error: String(error) }); }
+};`;
+    const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+    const worker = new Worker(url);
+    URL.revokeObjectURL(url);
+    worker.onmessage = ({ data: { id, png, error } }) => {
+        const job = __mpxEncoder.jobs.get(id);
+        __mpxEncoder.jobs.delete(id);
+        error ? job.reject(new Error(error)) : job.resolve(png);
+    };
+    worker.onerror = event => {
+        const error = new Error('Layer encoder worker failed: ' + (event.message || 'unknown'));
+        for (const job of __mpxEncoder.jobs.values()) job.reject(error);
+        __mpxEncoder.jobs.clear();
+        __mpxEncoder.worker = null;
+        worker.terminate();
+    };
+    return __mpxEncoder.worker = worker;
+}
+
+// Same result as __mpxEncodeLayer, computed in the encoder worker. If the worker
+// fails the layer is encoded on the main thread, with a warning: still correct, only slower.
 async function __mpxEncodeLayerAsync(pixels, width, height) {
     if (!pixels || __mpxEncodedLayers.has(pixels)) return;
-    const canvas = __mpxPackLayer(pixels, width, height);
-    const blob = await new Promise((resolve, reject) => canvas.toBlob(
-        result => result ? resolve(result) : reject(new Error('Layer PNG encoding failed')), 'image/png'));
-    const png = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(blob);
-    });
+    const id = ++__mpxEncoder.next;
+    let png;
+    try {
+        png = await new Promise((resolve, reject) => {
+            __mpxEncoder.jobs.set(id, { resolve, reject });
+            __mpxEncoderWorker().postMessage({ id, pixels, width, height });
+        });
+    } catch (error) {
+        __mpxEncoder.jobs.delete(id);
+        console.warn('[mpx] layer encoder worker failed; encoding on the main thread', error);
+        __mpxEncodeLayer(pixels, width, height);
+        return;
+    }
     __mpxEncodedLayers.set(pixels, png);
 }
 
@@ -627,15 +686,21 @@ function __mpxProject() {
     const paint = __mpxPainter();
     if (!paint?._mpxLayers || __mpxRestoringLayers || __mpxResizeBusy) return null;
     __mpxCaptureLayer(paint);
+    return __mpxAssembleProject(paint);
+}
+
+// Builds the project from the layers as stored; a layer not encoded yet is encoded here.
+function __mpxAssembleProject(paint) {
     const { width, height } = paint.canvas;
     const { layers, active } = paint._mpxLayers;
     return { version: 1, width, height, active, savedAt: Date.now(),
         layers: layers.map(({ pixels, ...layer }) => ({ ...layer, png: __mpxEncodeLayer(pixels, width, height) })) };
 }
 
-// Encodes changed layers asynchronously, then assembles the project. A layer
-// edited while encoding is encoded synchronously by __mpxProject, so the result
-// always matches the layers at the moment it is returned.
+// Encodes changed layers asynchronously, then assembles the project. The canvas is
+// read back once, up front; a stroke that ends while encoding stores its layer at
+// stroke end, and assembly encodes that layer synchronously, so the result matches
+// the stored layers at the moment it is returned.
 async function __mpxProjectAsync() {
     const paint = __mpxPainter();
     if (!paint?._mpxLayers || __mpxRestoringLayers || __mpxResizeBusy) return null;
@@ -643,10 +708,12 @@ async function __mpxProjectAsync() {
     const { width, height } = paint.canvas;
     for (const { pixels } of paint._mpxLayers.layers) await __mpxEncodeLayerAsync(pixels, width, height);
     if (paint !== __mpxPainter()) {
-        console.warn('[mpx] painter replaced during layer encode; project not saved');
+        // Resize or remount mid-encode: callers keep their dirty flag and save the new painter later.
+        console.info('[mpx] painter replaced during layer encode; save deferred');
         return null;
     }
-    return __mpxProject();
+    if (__mpxRestoringLayers || __mpxResizeBusy) return null;
+    return __mpxAssembleProject(paint);
 }
 
 function __mpxReadLayerImage(url, width, height) {

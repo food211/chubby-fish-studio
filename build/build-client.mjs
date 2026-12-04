@@ -886,7 +886,10 @@ return {
         finally { __mpxInitialProject = null; }
     },
     layerEdit: __mpxEditLayers,
-    onLayers: function (callback) { __mpxOnLayers = callback; },
+    onLayers: function (callback) {
+        __mpxLayerListeners.add(callback);
+        return () => __mpxLayerListeners.delete(callback);
+    },
     project: __mpxProject,
     projectAsync: __mpxProjectAsync,
     importProject: __mpxImportProject,
@@ -925,6 +928,7 @@ return {
     currentWidth: function () { return _containerMaxWidth; },
     dispose: function () {
         frameClock.dispose();
+        __mpxLayerListeners.clear();
         const livePainter = __mpxPainter();
         if (_saveTimer !== null) clearInterval(_saveTimer);
         _saveTimer = null;

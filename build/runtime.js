@@ -601,6 +601,9 @@ __MPX_VENDOR__
       controller.bodyEl.addEventListener('pointercancel', controller.onPointerUp, true);
       controller.onKeyUp = () => schedulePush(controller, 900);
       controller.bodyEl.addEventListener('keyup', controller.onKeyUp, true);
+      // Layer edits from the panel or the API happen off the canvas, so no pointerup
+      // reports them; without this the host keeps the older layer stack.
+      controller.offLayers = controller.api.onLayers(() => schedulePush(controller, 700));
     }
 
     function stopSync(controller) {
@@ -617,6 +620,8 @@ __MPX_VENDOR__
       if (controller.onKeyUp) controller.bodyEl.removeEventListener('keyup', controller.onKeyUp, true);
       controller.onPointerUp = null;
       controller.onKeyUp = null;
+      if (controller.offLayers) controller.offLayers();
+      controller.offLayers = null;
     }
 
     // ------------------------------------------------------------------ mount

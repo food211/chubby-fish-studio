@@ -65,7 +65,10 @@ try {
   const errors = []
   page.on('pageerror', error => errors.push(String(error)))
   page.on('console', message => {
-    if (message.type() === 'error') errors.push(message.text())
+    // '[mpx]' warnings mark a degraded path, e.g. layer encoding off the worker.
+    if (message.type() === 'error' || (message.type() === 'warning' && message.text().startsWith('[mpx]'))) {
+      errors.push(message.text())
+    }
   })
   const run = fn => page.evaluate(fn)
   const ui = key => page.locator(`[data-layer-control="${key}"]`)
@@ -307,6 +310,23 @@ try {
   const away = color => color.reduce((sum, x, i) => sum + Math.abs(x - band[i]), 0)
   assert(away(pushed) <= 12, `${pushed} vs ${band}`)
   assert(away(plain) > 60, `${plain} vs ${band}`)
+
+  // A layer edit made off the canvas (no pointerup) still reaches the host, and the
+  // freshly painted layer, encoded by the worker, reloads losslessly from there.
+  assert((await brush('#d0207a', 60, [[300, 480], [500, 470]])).ok)
+  const painted = await page.evaluate(() => studio.api.sample([[400, 475]])[0].rgb)
+  await edit('add', (await state()).active)
+  const layerCount = (await state()).items.length
+  const legacyDisk = join(work, 'canvas-state', 'legacy.json')
+  let hostLayers = 0
+  for (let attempt = 0; attempt < 60 && hostLayers !== layerCount; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 100))
+    hostLayers = JSON.parse(await readFile(legacyDisk, 'utf8').catch(() => '{}')).project?.layers.length
+  }
+  assert.equal(hostLayers, layerCount)
+  await boot('legacy')
+  assert.equal((await state()).items.length, layerCount)
+  assert.deepEqual(await page.evaluate(() => studio.api.sample([[400, 475]])[0].rgb), painted)
   assert.deepEqual(errors, [])
   console.log('WebGL layer checks passed', { blue, first, edge, yellow, normal, km, onWhite, wet })
 } finally {

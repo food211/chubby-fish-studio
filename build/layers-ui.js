@@ -151,8 +151,8 @@
         pushBelow.disabled = !layer.spectral;
         pushBelow.dataset.layerControl = 'pushBelow';
         pushBelow.addEventListener('change', () => edit('pushBelow', id));
-        push.title = word('Brushes mix and smear the visible layers below as if on one canvas',
-          '画笔把下方可见图层当作同一张画布来混色、推色');
+        push.title = word('Brushes mix and smear the visible layers below as if on one canvas; layers above stay on top',
+          '画笔把下方可见图层当作同一张画布来混色、推色；上方图层仍盖在上面，不被推动');
         push.append(pushBelow, word('Brush pushes pigment below', '画笔推动下方颜料'));
         const actions = doc.createElement('div');
         actions.className = 'cfs-layer-actions';
