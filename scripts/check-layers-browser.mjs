@@ -283,6 +283,29 @@ try {
   assert.deepEqual(await raster(), [0, 0, 0, 0])
   await run(() => studio.api.undo())
   assert((await raster())[3] > 0)
+
+  // A KM layer over an opaque blue band. Pushing pigment below, a weak yellow
+  // dab mostly drags the blue around, as it would on one canvas; with the
+  // option off the dab lands on the empty layer at full strength.
+  await ui('add').click()
+  for (let index = 0; index < 3; index++) await brush('#1155cc', 100, [[150, 400], [550, 400]])
+  const band = await page.evaluate(() => studio.api.sample([[250, 400]])[0].rgb)
+  await ui('add').click()
+  assert(await ui('pushBelow').isDisabled())
+  await ui('spectral').check()
+  assert(await ui('pushBelow').isChecked())
+  const dab = async (x) => {
+    assert((await brush('#ffdc15', 45, [[x, 400]])).ok)
+    return page.evaluate(x => studio.api.sample([[x, 400]])[0].rgb, x)
+  }
+  const pushed = await dab(250)
+  await ui('pushBelow').uncheck()
+  const layered = await state()
+  assert.equal(layered.items.find(layer => layer.id === layered.active).pushBelow, false)
+  const plain = await dab(450)
+  const away = color => color.reduce((sum, x, i) => sum + Math.abs(x - band[i]), 0)
+  assert(away(pushed) <= 12, `${pushed} vs ${band}`)
+  assert(away(plain) > 60, `${plain} vs ${band}`)
   assert.deepEqual(errors, [])
   console.log('WebGL layer checks passed', { blue, first, edge, yellow, normal, km, onWhite, wet })
 } finally {

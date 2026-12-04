@@ -103,7 +103,7 @@ BaseWebGLPainter.prototype.flushNow = function () { this.flush(); };
 function __mpxBlankLayer() {
     const id = ++__mpxLayerSequence;
     return { id, name: I18N.getLang() === 'zh' ? '图层 ' + id : 'Layer ' + id,
-        visible: true, locked: false, opacity: 1, spectral: false, pixels: null };
+        visible: true, locked: false, opacity: 1, spectral: false, pushBelow: true, pixels: null };
 }
 
 function __mpxLayerState(paint) {
@@ -228,7 +228,7 @@ function __mpxEditLayers(action, id, value) {
         case 'move': state.layers.splice(index, 1); state.layers.splice(value, 0, layer); break;
         case 'rename': layer.name = value.trim().slice(0, 64); break;
         case 'opacity': layer.opacity = value; break;
-        case 'visible': case 'locked': case 'spectral': layer[action] = !layer[action]; break;
+        case 'visible': case 'locked': case 'spectral': case 'pushBelow': layer[action] = !layer[action]; break;
         default: return false;
     }
     if (state.active !== previous || action === 'visible' || action === 'locked') __mpxLoadActiveLayer(paint);
@@ -506,7 +506,7 @@ function __mpxBrushView(paint) {
     if (!paint._mpxLayers || !paint.textures.lut) return null;
     const layout = __mpxLayout(paint);
     const layer = layout.shown[layout.split];
-    if (!layer?.spectral || !layout.below.length) return null;
+    if (!layer?.spectral || !layer.pushBelow || !layout.below.length) return null;
     const { gpu, cache } = __mpxBeginComposite(paint);
     return { texture: cache(gpu.below, layout.below), opacity: layer.opacity };
 }
@@ -633,9 +633,10 @@ async function __mpxDecodeProject(project, width, height) {
         new Set(layers.map(layer => layer.id)).size !== layers.length ||
         !layers.some(layer => layer.id === active)) throw new Error('Invalid layered project');
     const decoded = [];
-    for (const { id, name, visible, locked, opacity, spectral, png } of layers) {
+    // Projects saved before pushBelow existed lack the field; it was always on then.
+    for (const { id, name, visible, locked, opacity, spectral, pushBelow = true, png } of layers) {
         if (!Number.isSafeInteger(id) || id < 1 || typeof name !== 'string' ||
-            typeof visible !== 'boolean' || typeof locked !== 'boolean' || typeof spectral !== 'boolean' ||
+            typeof visible !== 'boolean' || typeof locked !== 'boolean' || typeof spectral !== 'boolean' || typeof pushBelow !== 'boolean' ||
             !Number.isFinite(opacity) || opacity < 0 || opacity > 1 ||
             (png !== null && !/^data:image\/png;base64,/.test(png))) throw new Error('Invalid layer');
         let pixels = null;
@@ -651,7 +652,7 @@ async function __mpxDecodeProject(project, width, height) {
                 }
             }
         }
-        decoded.push({ id, name: name.slice(0, 64), visible, locked, opacity, spectral,
+        decoded.push({ id, name: name.slice(0, 64), visible, locked, opacity, spectral, pushBelow,
             pixels: __mpxResampleLayer(pixels, w, h, width, height) });
     }
     return { active, layers: decoded };

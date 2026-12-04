@@ -144,6 +144,16 @@
         spectral.addEventListener('change', () => edit('spectral', id));
         blend.title = word('Mix overlapping pigment with visible layers below', '与下方可见图层的重叠颜料混色');
         blend.append(spectral, word('KM mix with layers below', '与下方图层 KM 混色'));
+        const push = doc.createElement('label');
+        const pushBelow = doc.createElement('input');
+        pushBelow.type = 'checkbox';
+        pushBelow.checked = layer.pushBelow;
+        pushBelow.disabled = !layer.spectral;
+        pushBelow.dataset.layerControl = 'pushBelow';
+        pushBelow.addEventListener('change', () => edit('pushBelow', id));
+        push.title = word('Brushes mix and smear the visible layers below as if on one canvas',
+          '画笔把下方可见图层当作同一张画布来混色、推色');
+        push.append(pushBelow, word('Brush pushes pigment below', '画笔推动下方颜料'));
         const actions = doc.createElement('div');
         actions.className = 'cfs-layer-actions';
         actions.append(
@@ -191,7 +201,7 @@
             'import', () => picker.click()),
           picker,
         );
-        options.append(name, opacity, blend, actions, files);
+        options.append(name, opacity, blend, push, actions, files);
         panel.replaceChildren(heading, list, options);
         list.scrollTop = scroll;
         if (focus) {
