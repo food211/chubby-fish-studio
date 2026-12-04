@@ -887,6 +887,7 @@ return {
     layerEdit: __mpxEditLayers,
     onLayers: function (callback) { __mpxOnLayers = callback; },
     project: __mpxProject,
+    projectAsync: __mpxProjectAsync,
     importProject: __mpxImportProject,
     layerThumbnail: function (id) {
         const livePainter = __mpxPainter();
@@ -968,7 +969,7 @@ vendor = replaceOnce(vendor, `        if (painter) {
         saveCanvasToStorage();`, '        __mpxClearCanvas();', 'undoable layer clear')
 vendor = replaceOnce(vendor, `        const dataURL = await painter.toDataURLAsync('image/webp', 1.0);
         // save() 将配额/权限错误转成 false；保持脏状态，允许下次重试。
-        if (!paletteStorage.save(dataURL)) _canvasDirty = true;`, '        if (!__mpxSaveNow()) _canvasDirty = true;', 'autosave layers')
+        if (!paletteStorage.save(dataURL)) _canvasDirty = true;`, '        if (!__mpxSaveNow(await __mpxProjectAsync())) _canvasDirty = true;', 'autosave layers')
 vendor = replaceOnce(vendor, "        paletteStorage.save(painter.toDataURL('image/webp', 1.0));", '        __mpxSaveNow();', 'save layers at unload')
 vendor = replaceOnce(vendor, 'if (!mixCanvas || !window.painter) {', 'if (!mixCanvas || !painter) {', 'panel-local painter resize')
 vendor = replaceOnce(vendor, '                    _commitResize(neededLogical);',

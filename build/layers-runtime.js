@@ -579,25 +579,48 @@ function __mpxResampleLayer(pixels, oldW, oldH, width, height) {
 const __mpxEncodedLayers = new WeakMap();
 const __mpxProjectKey = 'cfs_layers_v1';
 
+// Pack straight RGB and coverage into two opaque halves of a lossless PNG.
+// This bypasses 2D canvas premultiplication, including for alpha = 1/255.
+// Whole texels are moved as little-endian words: RGBA bytes = R | G<<8 | B<<16 | A<<24.
+function __mpxPackLayer(pixels, width, height) {
+    const packed = new Uint8ClampedArray(width * height * 8);
+    const src = new Uint32Array(pixels.buffer, pixels.byteOffset, width * height);
+    const out = new Uint32Array(packed.buffer);
+    for (let y = 0; y < height; y++) {
+        const row = y * width;
+        const rgb = row * 2;
+        const coverage = rgb + width;
+        for (let x = 0; x < width; x++) {
+            const texel = src[row + x];
+            const a = texel >>> 24;
+            out[rgb + x] = texel | 0xff000000;
+            out[coverage + x] = a | (a << 8) | (a << 16) | 0xff000000;
+        }
+    }
+    return __mpxLayerCanvas(packed, width * 2, height);
+}
+
 function __mpxEncodeLayer(pixels, width, height) {
     if (!pixels) return null;
     if (__mpxEncodedLayers.has(pixels)) return __mpxEncodedLayers.get(pixels);
-    // Pack straight RGB and coverage into two opaque halves of a lossless PNG.
-    // This bypasses 2D canvas premultiplication, including for alpha = 1/255.
-    const packed = new Uint8ClampedArray(width * height * 8);
-    for (let y = 0; y < height; y++) {
-        for (let x = 0; x < width; x++) {
-            const src = (y * width + x) * 4;
-            const rgb = (y * width * 2 + x) * 4;
-            const alpha = rgb + width * 4;
-            packed.set(pixels.subarray(src, src + 3), rgb);
-            packed[alpha] = packed[alpha + 1] = packed[alpha + 2] = pixels[src + 3];
-            packed[rgb + 3] = packed[alpha + 3] = 255;
-        }
-    }
-    const png = __mpxLayerCanvas(packed, width * 2, height).toDataURL('image/png');
+    const png = __mpxPackLayer(pixels, width, height).toDataURL('image/png');
     __mpxEncodedLayers.set(pixels, png);
     return png;
+}
+
+// Same result as __mpxEncodeLayer, but PNG compression runs off the main thread.
+async function __mpxEncodeLayerAsync(pixels, width, height) {
+    if (!pixels || __mpxEncodedLayers.has(pixels)) return;
+    const canvas = __mpxPackLayer(pixels, width, height);
+    const blob = await new Promise((resolve, reject) => canvas.toBlob(
+        result => result ? resolve(result) : reject(new Error('Layer PNG encoding failed')), 'image/png'));
+    const png = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(blob);
+    });
+    __mpxEncodedLayers.set(pixels, png);
 }
 
 function __mpxProject() {
@@ -608,6 +631,18 @@ function __mpxProject() {
     const { layers, active } = paint._mpxLayers;
     return { version: 1, width, height, active, savedAt: Date.now(),
         layers: layers.map(({ pixels, ...layer }) => ({ ...layer, png: __mpxEncodeLayer(pixels, width, height) })) };
+}
+
+// Encodes changed layers asynchronously, then assembles the project. A layer
+// edited while encoding is encoded synchronously by __mpxProject, so the result
+// always matches the layers at the moment it is returned.
+async function __mpxProjectAsync() {
+    const paint = __mpxPainter();
+    if (!paint?._mpxLayers || __mpxRestoringLayers || __mpxResizeBusy) return null;
+    __mpxCaptureLayer(paint);
+    const { width, height } = paint.canvas;
+    for (const { pixels } of paint._mpxLayers.layers) await __mpxEncodeLayerAsync(pixels, width, height);
+    return paint === __mpxPainter() ? __mpxProject() : null;
 }
 
 function __mpxReadLayerImage(url, width, height) {

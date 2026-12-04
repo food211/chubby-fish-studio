@@ -340,18 +340,28 @@ __MPX_VENDOR__
       }
     }
 
+    // Pushes run one at a time: an encode now spans several frames, and a heartbeat
+    // or trigger arriving meanwhile should send the newer state after it, not race it.
     function pushNow(controller, reason) {
-      if (controller.closed || !controller.sessionId) return Promise.resolve(false);
+      const run = () => pushOnce(controller, reason);
+      pushState.chain = (pushState.chain || Promise.resolve()).then(run, run);
+      return pushState.chain;
+    }
+
+    async function pushOnce(controller, reason) {
+      if (controller.closed || !controller.sessionId) return false;
+      // Layer PNGs are encoded off the main thread; this push follows every pause in
+      // painting, so a synchronous encode would stall the brush each time.
+      const project = await controller.api.projectAsync();
+      if (!project || controller.closed) return false;
       const dataUrl = snapshotDataUrl(controller);
-      if (!dataUrl) return Promise.resolve(false);
+      if (!dataUrl) return false;
       const meta = controller.api.state();
       // Who changed the canvas last: a push that only carries the model's own strokes must
       // not send it back to look at a picture it just painted.
       meta.origin = controller.agentDirty ? 'agent' : 'user';
       meta.reason = reason || 'change';
       meta.viewport = { width: controller.api.el.width, height: controller.api.el.height };
-      const project = controller.api.project();
-      if (!project) return Promise.resolve(false);
       controller.api.saveNow(project);
       const body = JSON.stringify({ sessionId: controller.sessionId, png: dataUrl, meta, project });
       pushState.lastSent = Date.now();
