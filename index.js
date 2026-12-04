@@ -77,7 +77,7 @@ import { polygonFill } from './polygon-fill.js'
 import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
-import { dirname, join, isAbsolute } from 'node:path'
+import { basename, dirname, join, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 // Retention for the on-disk snapshots. One file per session, overwritten in place, so
@@ -530,6 +530,8 @@ export function apply(ctx) {
   const pendingDone = new Map()
   /** @type {Map<string, NodeJS.Timeout>} */
   const writeTimers = new Map()
+  /** @type {Map<string, Promise<void>>} */
+  const writeChains = new Map()
   /** @type {Map<string, (payload: { png?: string }) => void>} */
   const pendingRenders = new Map()
   /** @type {Map<string, (payload: unknown) => void>} */
@@ -670,37 +672,71 @@ export function apply(ctx) {
   }
 
   /**
-   * Write one session's snapshot to disk, debounced per session.
+   * Write one session's snapshot to disk, debounced per session. Writes of one
+   * session run one after another: the debounce only holds back timers that have
+   * not fired, so without the chain a slow write could still be renaming when the
+   * next one starts.
    * @param {string} sessionId - session identity.
    */
   function schedulePersist(sessionId) {
     if (writeTimers.has(sessionId)) clearTimeout(writeTimers.get(sessionId))
-    writeTimers.set(sessionId, setTimeout(async () => {
+    writeTimers.set(sessionId, setTimeout(() => {
       writeTimers.delete(sessionId)
-      const entry = snapshots.get(sessionId)
-      if (!entry) return
-      if (entry.png.length > MAX_SNAPSHOT_CHARS) {
-        ctx.logger?.warn?.(`canvas-state: snapshot is ${entry.png.length} chars, over the ${MAX_SNAPSHOT_CHARS} cap; not persisted`)
-        return
-      }
-      const target = join(STATE_DIR, stateFileName(sessionId))
-      const temp = target + '.' + randomUUID() + '.tmp'
-      try {
-        await mkdir(STATE_DIR, { recursive: true })
-        await writeFile(
-          temp,
-          JSON.stringify({ png: entry.png, meta: entry.meta ?? null, project: entry.project ?? null, at: entry.at }),
-          'utf8',
-        )
-        if (snapshots.get(sessionId) !== entry) return
-        await rename(temp, target)
-        await pruneStateFiles()
-      } catch (error) {
-        ctx.logger?.warn?.(`canvas-state write failed: ${String(error && error.message || error)}`)
-      } finally {
-        await unlink(temp).catch(() => {})
-      }
+      const write = (writeChains.get(sessionId) ?? Promise.resolve()).then(() => persistSnapshot(sessionId))
+      writeChains.set(sessionId, write)
+      write.finally(() => { if (writeChains.get(sessionId) === write) writeChains.delete(sessionId) })
     }, 600))
+  }
+
+  /**
+   * Write the session's current snapshot through a temp file and an atomic rename.
+   * @param {string} sessionId - session identity.
+   */
+  async function persistSnapshot(sessionId) {
+    const entry = snapshots.get(sessionId)
+    if (!entry) return
+    if (entry.png.length > MAX_SNAPSHOT_CHARS) {
+      ctx.logger?.warn?.(`canvas-state: snapshot is ${entry.png.length} chars, over the ${MAX_SNAPSHOT_CHARS} cap; not persisted`)
+      return
+    }
+    const target = join(STATE_DIR, stateFileName(sessionId))
+    const temp = target + '.' + randomUUID() + '.tmp'
+    try {
+      await mkdir(STATE_DIR, { recursive: true })
+      await writeFile(
+        temp,
+        JSON.stringify({ png: entry.png, meta: entry.meta ?? null, project: entry.project ?? null, at: entry.at }),
+        'utf8',
+      )
+      // A newer snapshot has its own write queued behind this one.
+      if (snapshots.get(sessionId) !== entry) return
+      await renameReplacing(temp, target)
+      await pruneStateFiles()
+    } catch (error) {
+      ctx.logger?.warn?.(`canvas-state write failed: ${String(error && error.message || error)}`)
+    } finally {
+      await unlink(temp).catch(() => {})
+    }
+  }
+
+  /**
+   * Rename over an existing file. Windows refuses (EPERM, EACCES, EBUSY) while
+   * another process, a reader or a virus scanner, holds the target open; that
+   * clears within moments, so a few short waits are tried before giving up.
+   * @param {string} from - source path.
+   * @param {string} to - destination path.
+   */
+  async function renameReplacing(from, to) {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await rename(from, to)
+      } catch (error) {
+        const busy = ['EPERM', 'EACCES', 'EBUSY'].includes(error?.code)
+        if (!busy || attempt >= 5) throw error
+        ctx.logger?.debug?.(`canvas-state: ${error.code} replacing ${basename(to)}, retry ${attempt + 1}`)
+        await new Promise(resolve => setTimeout(resolve, 25 * 2 ** attempt))
+      }
+    }
   }
 
   /**
