@@ -1197,7 +1197,8 @@ const OVERRIDES = `
 .mpx-field-col { flex-direction: column; align-items: stretch; gap: 6px; }
 .mpx-btn-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .mpx-btn-row .mpx-pick-btn { margin-left: 0; }
-.mpx-seg-formats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+.mpx-seg-formats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.mpx-seg-formats button:disabled { cursor: default; opacity: 1; }
 .mpx-seg-formats button {
     padding: 0 4px;
     min-width: 0;

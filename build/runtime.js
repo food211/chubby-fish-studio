@@ -46,7 +46,9 @@ window.__ModuleLoader__.load({
       "Choose folder…": "选择文件夹…",
       "Default": "用默认",
       "Export format": "导出格式",
-      "What a clip saved by the agent becomes. mp4 and gif need ffmpeg on the host; without it the webm is kept.": "模型录制完成后导出的格式。mp4 和 gif 需要宿主装有 ffmpeg，没有就只留 webm。",
+      "Pick any: each recording is saved in every chosen format. MP4 and GIF need ffmpeg installed on this computer; without it only the WebM is saved.": "可以多选，录完每种格式各存一份。MP4 和 GIF 需要电脑装有 ffmpeg，没装的话只存 WebM。",
+      'Saved as WebM only: MP4 and GIF need ffmpeg installed': '只存了 WebM：MP4 和 GIF 需要先装 ffmpeg',
+      'Saved, but {formats} could not be made': '已保存，但 {formats} 转换失败',
       "When the agent looks": "模型何时看画",
       "Mode": "模式",
       "Manual": "手动",
@@ -533,7 +535,7 @@ __MPX_VENDOR__
                   // The folder and the export format are panel settings; the host only
                   // learns them with the clip.
                   recordDir: (controller.settings && controller.settings.recordDir) || '',
-                  recordFormat: (controller.settings && controller.settings.recordFormat) || 'both',
+                  recordFormats: (controller.settings || DEFAULT_SETTINGS).recordFormats,
                 }, reply)),
               }).catch(() => {});
               if (reply && reply.ok && op.action === 'stop') {
@@ -687,7 +689,11 @@ __MPX_VENDOR__
     // ------------------------------------------- settings, look mode, and inbox
 
     const SETTINGS_KEY = 'mpx:settings:v1';
-    const DEFAULT_SETTINGS = { mode: 'manual', minStrokes: 3, minPixelChange: 6, cooldownSec: 45, recordDir: '', recordFormat: 'both' };
+    const DEFAULT_SETTINGS = { mode: 'manual', minStrokes: 3, minPixelChange: 6, cooldownSec: 45, recordDir: '', recordFormats: ['webm', 'mp4'] };
+    const RECORD_FORMATS = ['webm', 'mp4', 'gif'];
+    const RECORD_FORMAT_LABELS = { webm: 'WebM', mp4: 'MP4', gif: 'GIF' };
+    // Settings saved before formats became a multi-choice held one string.
+    const LEGACY_RECORD_FORMATS = { both: ['webm', 'mp4'], webm: ['webm'], mp4: ['mp4'], gif: ['gif'] };
 
     function clampInt(value, min, max, fallback) {
       const number = Number(value);
@@ -703,14 +709,32 @@ __MPX_VENDOR__
       merged.minPixelChange = clampInt(merged.minPixelChange, 0, 100, DEFAULT_SETTINGS.minPixelChange);
       merged.cooldownSec = clampInt(merged.cooldownSec, 0, 600, DEFAULT_SETTINGS.cooldownSec);
       merged.recordDir = typeof merged.recordDir === 'string' ? merged.recordDir.trim() : '';
-      merged.recordFormat = ['both', 'webm', 'mp4', 'gif'].includes(merged.recordFormat) ? merged.recordFormat : 'both';
+      const formats = Array.isArray(merged.recordFormats) ? merged.recordFormats : [];
+      merged.recordFormats = RECORD_FORMATS.filter((format) => formats.includes(format));
+      if (!merged.recordFormats.length) merged.recordFormats = DEFAULT_SETTINGS.recordFormats.slice();
       return merged;
+    }
+
+    /**
+     * Bring a stored settings object up to the current shape, without filling defaults.
+     *
+     * Runs on each source before they are merged: a host file still holding the old
+     * single `recordFormat` must not lose to the defaults the local copy was filled with.
+     */
+    function migrateSettings(raw) {
+      if (!raw || typeof raw !== 'object') return {};
+      const next = Object.assign({}, raw);
+      if (!Array.isArray(next.recordFormats) && LEGACY_RECORD_FORMATS[next.recordFormat]) {
+        next.recordFormats = LEGACY_RECORD_FORMATS[next.recordFormat].slice();
+      }
+      delete next.recordFormat;
+      return next;
     }
 
     function loadSettings() {
       try {
         const raw = JSON.parse(window.localStorage.getItem(SETTINGS_KEY) || '{}');
-        return normalizeSettings(raw);
+        return normalizeSettings(migrateSettings(raw));
       } catch (_error) {
         return Object.assign({}, DEFAULT_SETTINGS);
       }
@@ -771,7 +795,7 @@ __MPX_VENDOR__
           body: JSON.stringify({
             data,
             dir: (settings && settings.recordDir) || '',
-            format: (settings && settings.recordFormat) || 'both',
+            formats: (settings || DEFAULT_SETTINGS).recordFormats,
           }),
         }).then((response) => (response.ok ? response.json() : null)).catch(() => null);
       });
@@ -1016,13 +1040,10 @@ __MPX_VENDOR__
           + '</div></div>',
         '<p class="mpx-hint" data-mpx-record-dir></p>',
         `<div class="mpx-field mpx-field-col"><label>${t('Export format')}</label>`
-          + '<div class="mpx-seg mpx-seg-formats">'
-          + `<button type="button" data-mpx-format="both">webm+mp4</button>`
-          + `<button type="button" data-mpx-format="webm">webm</button>`
-          + `<button type="button" data-mpx-format="mp4">mp4</button>`
-          + `<button type="button" data-mpx-format="gif">gif</button>`
+          + '<div class="mpx-seg mpx-seg-formats" role="group">'
+          + RECORD_FORMATS.map((format) => `<button type="button" data-mpx-format="${format}">${RECORD_FORMAT_LABELS[format]}</button>`).join('')
           + '</div></div>',
-        `<p class="mpx-hint">${t('What a clip saved by the agent becomes. mp4 and gif need ffmpeg on the host; without it the webm is kept.')}</p>`,
+        `<p class="mpx-hint">${t('Pick any: each recording is saved in every chosen format. MP4 and GIF need ffmpeg installed on this computer; without it only the WebM is saved.')}</p>`,
         '<div class="mpx-divider"></div>',
         `<p class="mpx-section">${t('When the agent looks')}</p>`,
         `<div class="mpx-field"><label>${t('Mode')}</label><div class="mpx-seg">`
@@ -1116,15 +1137,23 @@ __MPX_VENDOR__
       });
 
       const formatButtons = [...modal.querySelectorAll('[data-mpx-format]')];
-      let draftFormat = 'both';
+      let draftFormats = DEFAULT_SETTINGS.recordFormats.slice();
       function refreshFormat() {
         for (const option of formatButtons) {
-          option.setAttribute('aria-pressed', option.dataset.mpxFormat === draftFormat ? 'true' : 'false');
+          const on = draftFormats.includes(option.dataset.mpxFormat);
+          option.setAttribute('aria-pressed', on ? 'true' : 'false');
+          // One format always stays chosen, so a recording always lands somewhere.
+          option.disabled = on && draftFormats.length === 1;
         }
       }
       for (const option of formatButtons) {
         option.addEventListener('click', () => {
-          draftFormat = option.dataset.mpxFormat;
+          const format = option.dataset.mpxFormat;
+          const next = draftFormats.includes(format)
+            ? draftFormats.filter((value) => value !== format)
+            : draftFormats.concat(format);
+          if (!next.length) return;
+          draftFormats = RECORD_FORMATS.filter((value) => next.includes(value));
           refreshFormat();
         });
       }
@@ -1249,7 +1278,7 @@ __MPX_VENDOR__
         cooldownInput.value = String(settings.cooldownSec);
         draftRecordDir = settings.recordDir || '';
         renderRecordDir();
-        draftFormat = settings.recordFormat || 'both';
+        draftFormats = settings.recordFormats.slice();
         refreshFormat();
         draftMode = settings.mode;
         refreshDraft();
@@ -1334,7 +1363,7 @@ __MPX_VENDOR__
           minPixelChange: clampInt(changeInput.value, 0, 100, DEFAULT_SETTINGS.minPixelChange),
           cooldownSec: clampInt(cooldownInput.value, 0, 600, DEFAULT_SETTINGS.cooldownSec),
           recordDir: draftRecordDir,
-          recordFormat: draftFormat,
+          recordFormats: draftFormats,
         };
         controller.settings = next;
         saveSettings(next);
@@ -1533,8 +1562,14 @@ __MPX_VENDOR__
         const kb = Math.round((blob.size || 0) / 1024);
         const reply = await saveClipToHost(blob, controller.settings);
         if (reply && reply.ok) {
+          // A format the user chose but did not get is said out loud, not just missing.
+          const failed = Array.isArray(reply.failed) ? reply.failed : [];
           showRecToast(
-            t('Saved · {kb} KB', { kb }),
+            reply.needsFfmpeg
+              ? t('Saved as WebM only: MP4 and GIF need ffmpeg installed')
+              : failed.length
+                ? t('Saved, but {formats} could not be made', { formats: failed.map((format) => RECORD_FORMAT_LABELS[format] || format).join(', ') })
+                : t('Saved · {kb} KB', { kb }),
             2600,
             { label: t('Open folder'), run: () => { openRecordFolder(reply.dir || (controller.settings || {}).recordDir || ''); } },
           );
@@ -1645,7 +1680,7 @@ __MPX_VENDOR__
         // goes with it, so the local copy is only a fast first paint.
         loadHostSettings().then((host) => {
           if (!host || !host.ok || !host.settings) return;
-          controller.settings = normalizeSettings(Object.assign({}, controller.settings, host.settings));
+          controller.settings = normalizeSettings(Object.assign({}, controller.settings, migrateSettings(host.settings)));
           // The host resolves the folder, so the dialog can show it and open it before a
           // single clip exists.
           controller.settingsMeta = { dir: host.dir || '', defaultDir: host.defaultDir || '' };

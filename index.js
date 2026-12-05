@@ -339,20 +339,36 @@ function runFfmpeg(args) {
   })
 }
 
+const RECORD_FORMATS = ['webm', 'mp4', 'gif']
+
 /**
- * Turn a raw recording into the formats the panel asked for.
- *
- * `both` (the default) keeps the webm and adds an mp4; `webm` leaves it alone; `mp4` and
- * `gif` are export-only and drop the webm once the conversion worked. All of it needs
- * ffmpeg on PATH — without it the webm is still a valid, playable file.
- * @param {string} file - the webm just written.
- * @param {string} format - both | webm | mp4 | gif.
- * @returns {Promise<{ indexed: boolean, mp4: string | null, gif: string | null, needsFfmpeg: boolean }>}
+ * The export formats a request names: a non-empty list drawn from RECORD_FORMATS.
+ * @param {unknown} value - the panel's list.
+ * @returns {string[]} the formats, in RECORD_FORMATS order.
+ * @throws when the list is missing, empty or names a format this host cannot make — a
+ *   clip silently saved in some other format is worse than a clear refusal.
  */
-async function exportRecording(file, format) {
-  const mode = ['both', 'webm', 'mp4', 'gif'].includes(format) ? format : 'both'
+function recordingFormats(value) {
+  if (!Array.isArray(value) || !value.length) throw new Error('recording formats must be a non-empty list')
+  const unknown = value.filter((format) => !RECORD_FORMATS.includes(format))
+  if (unknown.length) throw new Error(`unknown recording format: ${unknown.join(', ')}`)
+  return RECORD_FORMATS.filter((format) => value.includes(format))
+}
+
+/**
+ * Turn a raw recording into every format the panel asked for.
+ *
+ * The webm is the source; mp4 and gif are converted from it with ffmpeg on PATH. The webm
+ * is dropped only when it was not asked for and every conversion worked — otherwise it is
+ * the one copy of the clip. Without ffmpeg the webm is kept and `needsFfmpeg` says why.
+ * @param {string} file - the webm just written.
+ * @param {string[]} formats - from recordingFormats().
+ * @returns {Promise<{ indexed: boolean, mp4: string | null, gif: string | null, needsFfmpeg: boolean, failed: string[] }>}
+ */
+async function exportRecording(file, formats) {
+  const converted = formats.filter((format) => format !== 'webm')
   if (!await ffmpegAvailable()) {
-    return { indexed: false, mp4: null, gif: null, needsFfmpeg: mode !== 'webm' }
+    return { indexed: false, mp4: null, gif: null, needsFfmpeg: converted.length > 0, failed: [] }
   }
   // A stream copy fixes the missing duration index without touching a pixel.
   const temp = file.replace(/\.webm$/, '.indexed.webm')
@@ -370,7 +386,7 @@ async function exportRecording(file, format) {
   }
 
   let mp4 = null
-  if (mode === 'both' || mode === 'mp4') {
+  if (formats.includes('mp4')) {
     const target = file.replace(/\.webm$/, '.mp4')
     const done = await runFfmpeg([
       '-v', 'error', '-y', '-i', file,
@@ -381,7 +397,7 @@ async function exportRecording(file, format) {
   }
 
   let gif = null
-  if (mode === 'gif') {
+  if (formats.includes('gif')) {
     const target = file.replace(/\.webm$/, '.gif')
     // The recorder already cuts the still stretches out of the timeline, so there is
     // nothing to decimate here — mpdecimate would also eat the slow watercolour ramps,
@@ -395,10 +411,10 @@ async function exportRecording(file, format) {
     if (done) gif = target
   }
 
-  // An export-only choice should not leave the raw file behind as clutter.
-  if (mode === 'mp4' && mp4) { try { await unlink(file) } catch { /* gone */ } }
-  if (mode === 'gif' && gif) { try { await unlink(file) } catch { /* gone */ } }
-  return { indexed, mp4, gif, needsFfmpeg: false }
+  const failed = converted.filter((format) => !{ mp4, gif }[format])
+  // A webm nobody asked for is clutter, but only once every asked-for copy exists.
+  if (!formats.includes('webm') && !failed.length) { try { await unlink(file) } catch { /* gone */ } }
+  return { indexed, mp4, gif, needsFfmpeg: false, failed }
 }
 
 /**
@@ -439,15 +455,16 @@ function recordingDirName(wanted) {
  * folder and the export format the user picked in the settings apply to either.
  * @param {Buffer} bytes - the webm the panel uploaded.
  * @param {unknown} wantedDir - the panel's recording folder.
- * @param {unknown} format - both | webm | mp4 | gif.
- * @returns {Promise<{ dir: string, files: string[], needsFfmpeg: boolean, indexed: boolean }>}
+ * @param {unknown} wantedFormats - the panel's format list, see recordingFormats().
+ * @returns {Promise<{ dir: string, files: string[], needsFfmpeg: boolean, indexed: boolean, failed: string[] }>}
  */
-async function saveRecordingClip(bytes, wantedDir, format) {
+async function saveRecordingClip(bytes, wantedDir, wantedFormats) {
+  const formats = recordingFormats(wantedFormats)
   const dir = await prepareRecordingDir(wantedDir)
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
   const file = join(dir, `chubby-fish-${stamp}.webm`)
   await writeFile(file, bytes)
-  const polished = await exportRecording(file, typeof format === 'string' ? format : 'both')
+  const polished = await exportRecording(file, formats)
   // An export-only format deletes the webm once the conversion worked, so list what is
   // actually on disk instead of announcing a file the next step removed.
   const files = []
@@ -458,7 +475,7 @@ async function saveRecordingClip(bytes, wantedDir, format) {
       files.push(candidate)
     } catch { /* converted away, or the export failed */ }
   }
-  return { dir, files, needsFfmpeg: polished.needsFfmpeg, indexed: polished.indexed }
+  return { dir, files, needsFfmpeg: polished.needsFfmpeg, indexed: polished.indexed, failed: polished.failed }
 }
 
 /**
@@ -1051,13 +1068,14 @@ export function apply(ctx) {
       const bytes = base64 ? Buffer.from(base64, 'base64') : Buffer.alloc(0)
       if (!bytes.length) { json(res, 400, { ok: false, reason: 'empty-recording' }); return }
       try {
-        const clip = await saveRecordingClip(bytes, payload?.dir, payload?.format)
+        const clip = await saveRecordingClip(bytes, payload?.dir, payload?.formats)
         json(res, 200, {
           ok: true,
           dir: clip.dir,
           file: clip.files[0] ?? null,
           files: clip.files,
           needsFfmpeg: clip.needsFfmpeg,
+          failed: clip.failed,
           indexed: clip.indexed,
         })
       } catch (error) {
@@ -2550,7 +2568,7 @@ export function apply(ctx) {
         try {
           // The panel's settings carry a recording folder and an export format; the clip
           // goes where the user's own ● button puts it.
-          const clip = await saveRecordingClip(bytes, reply.recordDir, reply.recordFormat)
+          const clip = await saveRecordingClip(bytes, reply.recordDir, reply.recordFormats)
           const seconds = Math.round((Number(reply.durationMs) || 0) / 1000)
           const frames = Number(reply.frames) || 0
           const lines = [
@@ -2559,7 +2577,9 @@ export function apply(ctx) {
             `${Math.round(bytes.length / 1024)} KB, ${frames} frames, about ${seconds}s of painting.`,
           ]
           if (clip.needsFfmpeg) {
-            lines.push('This export format needs ffmpeg, which is not on this host: the clip was kept as webm. Install ffmpeg, or pick the webm format in the panel settings.')
+            lines.push('The chosen mp4/gif formats need ffmpeg, which is not on this host: the clip was kept as webm. Install ffmpeg, or choose only WebM in the panel settings.')
+          } else if (clip.failed.length) {
+            lines.push(`ffmpeg could not make ${clip.failed.join(', ')}; the webm was kept.`)
           } else if (!clip.indexed) {
             lines.push('No ffmpeg on this host, so the webm carries no duration index: it plays, but editors may show an unknown length. Fix it with: ffmpeg -i in.webm -c copy out.webm')
           }
