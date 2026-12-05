@@ -28,12 +28,45 @@
     font: 12px/1.35 system-ui, sans-serif;
 }
 .cfs-layers[hidden] { display: none; }
-.cfs-layers header, .cfs-layer-row, .cfs-layer-options label, .cfs-layer-actions {
+.cfs-layers header, .cfs-layer-row, .cfs-layer-controls label, .cfs-layer-actions {
     display: flex;
     align-items: center;
     gap: 6px;
 }
 .cfs-layers header { padding-bottom: 7px; }
+.cfs-layer-controls {
+    display: grid;
+    gap: 6px;
+    padding-bottom: 8px;
+    margin-bottom: 7px;
+    border-bottom: 1px solid #3a3940;
+}
+.cfs-layers select {
+    width: 100%;
+    min-height: 27px;
+    padding: 2px 6px;
+    border: 1px solid #5b5765;
+    border-radius: 5px;
+    background: #37353e;
+    color: inherit;
+    font: inherit;
+    color-scheme: dark;
+}
+.cfs-layers select:hover { background: #4b4359; }
+.cfs-layer-controls output { min-width: 3.2em; text-align: end; font-variant-numeric: tabular-nums; }
+.cfs-layer-select small {
+    flex: none;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: #ffffff14;
+    color: #cfc7da;
+    font-size: 10.5px;
+    white-space: nowrap;
+}
+.cfs-layer-select input[type="text"] { flex: 1; min-width: 0; }
+.cfs-layer-actions { padding-top: 6px; border-top: 1px solid #3a3940; margin-top: 4px; }
+.cfs-layer-files { border-top: none; margin-top: 0; padding-top: 4px; }
+.cfs-layer-actions button { flex: 1; }
 .cfs-layers header strong { font-size: 14px; flex: 1; }
 .cfs-layer-list { overflow-y: auto; max-height: min(220px, 36vh); }
 .cfs-layer-row { padding: 3px 5px; margin-bottom: 3px; border-radius: 7px; background: #303037; }
@@ -61,7 +94,7 @@
     border-color: transparent;
     cursor: grab;
 }
-.cfs-layer-select span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.cfs-layer-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
 .cfs-layer-thumb {
     display: block;
     flex: 0 0 34px;
@@ -71,8 +104,6 @@
     background: conic-gradient(#b4afb9 25%, #e3dfe8 0 50%, #b4afb9 0 75%, #e3dfe8 0) 0 0 / 10px 10px;
 }
 .cfs-layer-thumb canvas { width: 100%; height: 100%; display: block; }
-.cfs-layer-options { display: grid; gap: 6px; padding-top: 7px; }
-.cfs-layer-options input[type="text"] { min-width: 0; }
-.cfs-layer-options input[type="range"] { flex: 1; min-width: 30px; }
+.cfs-layer-controls input[type="range"] { flex: 1; min-width: 30px; }
 .cfs-layers input { accent-color: #bd9ee8; }
 .cfs-layer-actions { flex-wrap: wrap; }

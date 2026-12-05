@@ -49,23 +49,23 @@ function __mpxCoverageShader(source) {
         vec4 mpxView(vec2 uv) {
             vec4 layer = texture(u_canvasTexture, uv);
             if (!u_mpxView) return layer;
-            return mpxComposite(texture(u_mpxBelow, uv), layer, layer.a * u_mpxOpacity, false);
+            return mpxComposite(texture(u_mpxBelow, uv), layer, layer.a * u_mpxOpacity, 0);
         }
-        // Colour and coverage that, laid plainly over below, show (rgb, alpha).
-        // "Over" is linear in premultiplied colour, so this is exact: coverage
-        // starts at the stroke's own (e0) and rises only as far as needed to keep
-        // the stored colour within 0..1, or to reach alpha over a translucent below.
+        // Colour and coverage that, laid plainly over below and then paper, show what
+        // (rgb, alpha) shows over paper. "Over" is linear, so this is exact where it
+        // can be: coverage starts at the stroke's own (e0) and rises only as far as
+        // needed to darken a channel to what the stroke shows. It never rises to
+        // lighten: where the stroke thins the paint (lower alpha than below), this
+        // layer cannot take paint off the layers under it, and covering them with
+        // pale paint instead would turn into white pigment the next dab mixes in.
         vec4 mpxBake(vec4 below, vec3 rgb, float alpha, float e0) {
             if (below.a <= 0.0) return vec4(rgb, e0);
-            vec3 t = rgb * alpha;
-            vec3 b = below.rgb * below.a;
-            float e = e0;
-            if (below.a < 1.0) e = max(e, (alpha - below.a) / (1.0 - below.a));
-            vec3 up = mix(vec3(0.0), (t - b) / max(1.0 - b, 0.0001), step(b + 0.00001, t));
-            vec3 down = mix(vec3(0.0), 1.0 - t / max(b, 0.0001), step(t + 0.00001, b));
-            e = clamp(max(e, max(max(up.r, up.g), max(up.b, max(down.r, max(down.g, down.b))))), 0.0, 1.0);
+            vec3 shown = mix(vec3(1.0), rgb, alpha);
+            vec3 under = mix(vec3(1.0), below.rgb, below.a);
+            vec3 down = mix(vec3(0.0), 1.0 - shown / max(under, 0.0001), step(shown + 0.00001, under));
+            float e = clamp(max(e0, max(down.r, max(down.g, down.b))), 0.0, 1.0);
             if (e <= 0.0) return vec4(rgb, 0.0);
-            return vec4(clamp((t - b * (1.0 - e)) / e, 0.0, 1.0), e);
+            return vec4(clamp((shown - under * (1.0 - e)) / e, 0.0, 1.0), e);
         }
         vec4 sampleSmudgeColor(`);
     }
@@ -106,15 +106,17 @@ BaseWebGLPainter.prototype.flushNow = function () { this.flush(); };
 function __mpxBlankLayer() {
     const id = ++__mpxLayerSequence;
     return { id, name: I18N.getLang() === 'zh' ? '图层 ' + id : 'Layer ' + id,
-        visible: true, locked: false, opacity: 1, mix: 'normal', pixels: null };
+        visible: true, locked: false, opacity: 1, mix: 'push', pixels: null };
 }
 
 // How a layer meets the layers below it:
-//   normal  painted on its own, laid over them plainly;
-//   km      painted on its own, its pigment mixed into them by KM when shown;
 //   push    the brush paints on what they show together, as on one canvas, and the
-//           layer keeps the resulting colours, laid over them plainly.
-const __mpxMixModes = ['normal', 'km', 'push'];
+//           layer keeps the resulting colours, laid over them plainly;
+//   km      painted on its own, its pigment mixed into them by KM when shown;
+//   normal and the blend modes: painted on its own, combined in RGB when shown.
+const __mpxBlendModes = ['multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn',
+    'hard-light', 'soft-light', 'difference', 'exclusion', 'add', 'hue', 'saturation', 'color', 'luminosity'];
+const __mpxMixModes = ['push', 'km', 'normal', ...__mpxBlendModes];
 
 function __mpxLayerState(paint) {
     if (!paint._mpxLayers) {
@@ -300,17 +302,75 @@ Object.assign(KMWebGLPainter.prototype, {
     },
 });
 
+// The compositor's mode codes: 0 plain "over", 1 KM, 2+ the RGB blend modes in
+// __mpxBlendModes order (the GLSL switch below follows the same order).
+function __mpxModeCode(mix) {
+    if (mix === 'normal' || mix === 'push') return 0;
+    if (mix === 'km') return 1;
+    const index = __mpxBlendModes.indexOf(mix);
+    if (index < 0) throw new Error('Unknown layer mix: ' + mix);
+    return 2 + index;
+}
+
 // One layer over another. `a` is the upper layer's coverage after its opacity.
-// A km layer deposits the way a brush does on its own layer: coverage a
-// mixes the upper pigment into the lower by KM, and where paper still showed the
-// upper pigment lands alone. Needs km_mix in scope.
+// Mode 1 (KM) deposits the way a brush does on its own layer: coverage a mixes the
+// upper pigment into the lower by KM, and where paper still showed the upper
+// pigment lands alone. Modes 2+ blend as in Photoshop or Procreate with the paper
+// as the bottom layer: the backdrop is what shows over paper, and the stored result
+// is the colour that, laid over paper at the usual coverage, shows the blend.
+// Needs km_mix in scope.
 const __mpxCompositeGLSL = `
-        vec4 mpxComposite(vec4 below, vec4 above, float a, bool spectral) {
+        float mpxLum(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+        vec3 mpxSetLum(vec3 c, float l) {
+            c += l - mpxLum(c);
+            float y = mpxLum(c), n = min(c.r, min(c.g, c.b)), x = max(c.r, max(c.g, c.b));
+            if (n < 0.0) c = y + (c - y) * y / (y - n);
+            if (x > 1.0) c = y + (c - y) * (1.0 - y) / (x - y);
+            return c;
+        }
+        float mpxSat(vec3 c) { return max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b)); }
+        vec3 mpxSetSat(vec3 c, float s) {
+            float n = min(c.r, min(c.g, c.b)), x = max(c.r, max(c.g, c.b));
+            return x > n ? (c - n) * s / (x - n) : vec3(0.0);
+        }
+        vec3 mpxHardLight(vec3 b, vec3 s) {
+            return mix(b * 2.0 * s, b + (2.0 * s - 1.0) - b * (2.0 * s - 1.0), step(0.5, s));
+        }
+        vec3 mpxBlend(int mode, vec3 b, vec3 s) {
+            switch (mode) {
+                case 2: return b * s;
+                case 3: return b + s - b * s;
+                case 4: return mpxHardLight(s, b);
+                case 5: return min(b, s);
+                case 6: return max(b, s);
+                case 7: return mix(min(vec3(1.0), b / max(1.0 - s, 0.00001)), vec3(0.0), step(b, vec3(0.0)));
+                case 8: return mix(1.0 - min(vec3(1.0), (1.0 - b) / max(s, 0.00001)), vec3(1.0), step(1.0, b));
+                case 9: return mpxHardLight(b, s);
+                case 10: {
+                    vec3 d = mix(sqrt(b), ((16.0 * b - 12.0) * b + 4.0) * b, step(b, vec3(0.25)));
+                    return mix(b + (2.0 * s - 1.0) * (d - b), b - (1.0 - 2.0 * s) * b * (1.0 - b), step(s, vec3(0.5)));
+                }
+                case 11: return abs(b - s);
+                case 12: return b + s - 2.0 * b * s;
+                case 13: return min(b + s, vec3(1.0));
+                case 14: return mpxSetLum(mpxSetSat(s, mpxSat(b)), mpxLum(b));
+                case 15: return mpxSetLum(mpxSetSat(b, mpxSat(s)), mpxLum(b));
+                case 16: return mpxSetLum(s, mpxLum(b));
+                case 17: return mpxSetLum(b, mpxLum(s));
+            }
+            return s;
+        }
+        vec4 mpxComposite(vec4 below, vec4 above, float a, int mode) {
             float b = below.a;
             float alpha = a + b * (1.0 - a);
             if (alpha <= 0.0) return vec4(0.0);
-            if (spectral && a > 0.0 && b > 0.0 && any(notEqual(above.rgb, below.rgb)))
+            if (mode == 1 && a > 0.0 && b > 0.0 && any(notEqual(above.rgb, below.rgb)))
                 return vec4(mix(above.rgb, km_mix(below.rgb, above.rgb, a), b / alpha), alpha);
+            if (mode >= 2 && a > 0.0) {
+                vec3 backdrop = mix(vec3(1.0), below.rgb, b);
+                vec3 shown = mix(backdrop, clamp(mpxBlend(mode, backdrop, above.rgb), 0.0, 1.0), a);
+                return vec4(clamp((shown - (1.0 - alpha)) / alpha, 0.0, 1.0), alpha);
+            }
             return vec4((above.rgb * a + below.rgb * b * (1.0 - a)) / alpha, alpha);
         }`;
 
@@ -329,7 +389,7 @@ function __mpxLayerGPU(paint) {
         uniform sampler2D u_below;
         uniform sampler2D u_above;
         uniform float u_opacity;
-        uniform bool u_spectral;
+        uniform int u_mode;
         uniform bool u_paper;
         out vec4 color;
         ${spectral}
@@ -341,7 +401,7 @@ function __mpxLayerGPU(paint) {
                 return;
             }
             vec4 above = texelFetch(u_above, p, 0);
-            color = mpxComposite(below, above, above.a * u_opacity, u_spectral);
+            color = mpxComposite(below, above, above.a * u_opacity, u_mode);
         }`.replace('void main()', __mpxCompositeGLSL + '\n        void main()'));
     if (!vs || !fs) throw new Error('Layer compositor shader compilation failed');
     const program = paint.createProgram(vs, fs);
@@ -350,7 +410,7 @@ function __mpxLayerGPU(paint) {
     if (!program) throw new Error('Layer compositor program link failed');
     // 0 and 1 ping-pong, 2 stays transparent, 3 holds the finished stack.
     const targets = [0, 1, 2, 3].map(() => __mpxLayerTarget(paint));
-    const uniforms = Object.fromEntries(['below', 'above', 'lut', 'opacity', 'spectral', 'paper']
+    const uniforms = Object.fromEntries(['below', 'above', 'lut', 'opacity', 'mode', 'paper']
         .map(name => [name, gl.getUniformLocation(program, 'u_' + name)]));
     return paint._mpxLayerGpu = { program, targets, uniforms, cached: new Map(),
         below: __mpxLayerTarget(paint), above: __mpxLayerTarget(paint) };
@@ -435,7 +495,7 @@ function __mpxBeginComposite(paint) {
     // Never drawn into, so it keeps the zeros WebGL initialises textures with.
     const empty = targets[2];
     const keyOf = list => list.map(layer =>
-        `${layer.id}:${__mpxPixelToken(layer.pixels)}:${layer.opacity}:${layer.mix === 'km'}`).join('|');
+        `${layer.id}:${__mpxPixelToken(layer.pixels)}:${layer.opacity}:${__mpxModeCode(layer.mix)}`).join('|');
 
     // Draws `list` over `base` into `out`, alternating scratch targets 0 and 1
     // so that no pass samples the texture it writes.
@@ -455,7 +515,7 @@ function __mpxBeginComposite(paint) {
             bind(1, gl.TEXTURE_2D, texture);
             gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
             gl.uniform1f(uniforms.opacity, layer.opacity);
-            gl.uniform1i(uniforms.spectral, layer.mix === 'km');
+            gl.uniform1i(uniforms.mode, __mpxModeCode(layer.mix));
             gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
             source = target.texture;
         });
@@ -474,9 +534,9 @@ function __mpxBeginComposite(paint) {
 }
 
 // Composites every visible layer onto paper. Layers below the active one cannot
-// change while it is painted, so their stack is kept in a texture. A km layer
-// above must mix with the exact pigment beneath it, active layer included, so it is
-// drawn each frame; the plain layers over the topmost km one are kept in a
+// change while it is painted, so their stack is kept in a texture. A km or blend
+// layer above must mix with the exact colours beneath it, active layer included, so
+// it is drawn each frame; the plain layers over the topmost such one are kept in a
 // texture too, since plain "over" is associative.
 function __mpxComposite(paint) {
     const gl = paint.gl;
@@ -485,7 +545,7 @@ function __mpxComposite(paint) {
     const { targets, uniforms } = gpu;
     let result = below.length ? cache(gpu.below, below) : empty;
     if (split >= 0) {
-        const plainFrom = above.findLastIndex(layer => layer.mix === 'km') + 1;
+        const plainFrom = above.findLastIndex(layer => __mpxModeCode(layer.mix) !== 0) + 1;
         const tail = [shown[split], ...above.slice(0, plainFrom)];
         const plain = above.slice(plainFrom);
         if (plain.length) tail.push({ texture: cache(gpu.above, plain), opacity: 1, mix: 'normal' });

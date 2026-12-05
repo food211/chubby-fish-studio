@@ -886,6 +886,7 @@ return {
         finally { __mpxInitialProject = null; }
     },
     layerEdit: __mpxEditLayers,
+    layerMixModes: () => [...__mpxMixModes],
     onLayers: function (callback) {
         __mpxLayerListeners.add(callback);
         return () => __mpxLayerListeners.delete(callback);

@@ -116,7 +116,8 @@ try {
       const before = await layers()
       if (!await page.evaluate(id => studio.api.layerEdit('add', id), before.active)) throw new Error('add layer failed')
       const top = (await layers()).active
-      if (!await page.evaluate(id => studio.api.layerEdit('mix', id, 'push'), top)) throw new Error('push mix failed')
+      const mix = (await layers()).items.find(layer => layer.id === top).mix
+      if (mix !== 'push') throw new Error('new layer should default to push, got ' + mix)
     }
     for (const [index, c] of CASES.entries()) {
       for (const { x, dabs } of COLUMNS) {

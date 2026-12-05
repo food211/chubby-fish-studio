@@ -143,6 +143,9 @@ try {
   await ui('add').click()
   const top = (await state()).active
   assert.notEqual(bottom, top)
+  // New layers push pigment by default; this part paints the layer on its own.
+  assert.equal(await ui('mix').inputValue(), 'push')
+  await ui('mix').selectOption('normal')
   assert.deepEqual(await raster(), [0, 0, 0, 0])
   assert((await brush('#ffdc15', 45, [[170, 160]])).ok)
   const first = await raster()
@@ -192,6 +195,7 @@ try {
   await ui('select-' + top).click()
   assert.deepEqual(await sample(), km)
   assert.deepEqual(await raster(), yellow)
+  await ui('select-' + top).dblclick()
   await ui('name').fill('黄釉')
   await ui('name').press('Enter')
   assert.equal((await state()).items.find(layer => layer.id === top).name, '黄釉')
@@ -273,11 +277,16 @@ try {
   assert.equal((await state()).items.length, 1)
   assert.deepEqual(await raster(), [66, 135, 113, 255])
   await open()
-  await ui('add').click()
+  // These layers paint on their own, without reading the layers below.
+  const addIndependent = async () => {
+    await ui('add').click()
+    await ui('mix').selectOption('normal')
+  }
+  await addIndependent()
   assert((await brush('#d03461', 40, [[170, 160], [205, 160]], { brushType: 'watercolor', wetness: 70 })).ok)
   const wet = await raster()
   assert(wet[3] > 0 && wet[3] < 255 && wet[0] > 195 && wet[1] < 75)
-  await ui('add').click()
+  await addIndependent()
   await brush('#000000', 100, [[150, 160], [210, 160]], { tool: 'smudge' })
   assert.deepEqual(await raster(), [0, 0, 0, 0])
   await brush('#8e4dbd', 50, [[170, 160]], { clip: [[160, 150], [180, 150], [180, 170], [160, 170]] })
@@ -291,12 +300,11 @@ try {
   // A push layer over an opaque blue band. A weak yellow dab mostly drags the
   // blue around, as it would on one canvas; on a normal layer the dab lands on
   // the empty layer at full strength.
-  await ui('add').click()
+  await addIndependent()
   for (let index = 0; index < 3; index++) await brush('#1155cc', 100, [[150, 400], [550, 400]])
   const band = await page.evaluate(() => studio.api.sample([[250, 400]])[0].rgb)
   await ui('add').click()
-  assert.equal(await ui('mix').inputValue(), 'normal')
-  await ui('mix').selectOption('push')
+  assert.equal(await ui('mix').inputValue(), 'push')
   const dab = async (x) => {
     assert((await brush('#ffdc15', 45, [[x, 400]])).ok)
     return page.evaluate(x => studio.api.sample([[x, 400]])[0].rgb, x)
@@ -309,6 +317,29 @@ try {
   const away = color => color.reduce((sum, x, i) => sum + Math.abs(x - band[i]), 0)
   assert(away(pushed) <= 12, `${pushed} vs ${band}`)
   assert(away(plain) > 60, `${plain} vs ${band}`)
+
+  // RGB blend modes follow Photoshop with the paper as the bottom layer.
+  await addIndependent()
+  for (let index = 0; index < 3; index++) await brush('#ffdc15', 100, [[350, 400], [350, 520]])
+  const swatch = await raster(350, 400)
+  const offBand = await raster(350, 520)
+  assert(swatch[3] === 255 && offBand[3] === 255, `${swatch} ${offBand}`)
+  const shownAt = (x, y) => page.evaluate(([x, y]) => studio.api.sample([[x, y]])[0].rgb, [x, y])
+  await ui('mix').selectOption('multiply')
+  const multiplied = await shownAt(350, 400)
+  const expectMultiply = band.map((b, i) => Math.round(b * swatch[i] / 255))
+  assert(multiplied.every((x, i) => Math.abs(x - expectMultiply[i]) <= 2), `${multiplied} vs ${expectMultiply}`)
+  await ui('mix').selectOption('screen')
+  // The legacy picture covers the whole canvas; hidden, bare paper shows off the band.
+  const legacyLayer = (await state()).items[0].id
+  await edit('visible', legacyLayer)
+  assert.deepEqual(await shownAt(350, 520), [255, 255, 255])
+  await edit('visible', legacyLayer)
+  await ui('mix').selectOption('normal')
+  assert.deepEqual(await shownAt(350, 400), swatch.slice(0, 3))
+  assert(await page.evaluate(() => {
+    try { studio.api.layerEdit('mix', studio.api.state().layers.active, 'vivid'); return false } catch { return true }
+  }))
 
   // Switching layers does not change the picture: a translucent stroke looks the
   // same whether its layer is active or composited from below.

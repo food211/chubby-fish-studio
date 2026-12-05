@@ -17,6 +17,48 @@
       colors.before(tools);
       tools.insertBefore(colors, panel);
       let dragged = null;
+      let renaming = null;
+
+      // Every mode the runtime accepts needs a name here; a missing one is a bug.
+      function mixModes(word) {
+        const names = {
+          push: [word('KM + push', 'KM+推颜料'), 'KM+推',
+            word('The brush mixes and smears the visible layers below as if on one canvas; this layer keeps the result',
+              '画笔把下方可见图层当作同一张画布来混色、推色，结果存在本层')],
+          km: [word('KM', 'KM模式'), 'KM',
+            word('Painted on its own; its pigment mixes with the layers below when shown',
+              '单独绘画；显示时颜料与下方图层按 KM 混色')],
+          normal: [word('Normal', '正常'), 'RGB'],
+          darken: [word('Darken', '变暗')],
+          multiply: [word('Multiply', '正片叠底')],
+          'color-burn': [word('Color Burn', '颜色加深')],
+          lighten: [word('Lighten', '变亮')],
+          screen: [word('Screen', '滤色')],
+          'color-dodge': [word('Color Dodge', '颜色减淡')],
+          add: [word('Add', '添加')],
+          overlay: [word('Overlay', '叠加')],
+          'soft-light': [word('Soft Light', '柔光')],
+          'hard-light': [word('Hard Light', '强光')],
+          difference: [word('Difference', '差值')],
+          exclusion: [word('Exclusion', '排除')],
+          hue: [word('Hue', '色相')],
+          saturation: [word('Saturation', '饱和度')],
+          color: [word('Color', '颜色')],
+          luminosity: [word('Luminosity', '明度')],
+        };
+        const modes = api.layerMixModes();
+        const missing = modes.filter(mode => !names[mode]);
+        if (missing.length) throw new Error('Layer panel lacks names for mix modes: ' + missing.join(', '));
+        const rgbTitle = word('Painted on its own; combined with the layers below in RGB, paper included',
+          '单独绘画；显示时与下方图层（含纸面）按 RGB 混合');
+        return {
+          pigment: ['push', 'km'].filter(mode => modes.includes(mode)),
+          rgb: Object.keys(names).filter(mode => !['push', 'km'].includes(mode) && modes.includes(mode)),
+          label: mode => names[mode][0],
+          badge: mode => names[mode][1] || names[mode][0],
+          title: mode => names[mode][2] || rgbTitle,
+        };
+      }
 
       function render() {
         const zh = api.getLanguage() === 'zh';
@@ -33,9 +75,10 @@
         const scroll = panel.querySelector('.cfs-layer-list')?.scrollTop || 0;
 
         function edit(action, id, value) {
-          if (!api.layerEdit(action, id, value)) return;
+          if (!api.layerEdit(action, id, value)) return false;
           controller.agentDirty = false;
           schedulePush(controller, 0);
+          return true;
         }
 
         function button(text, description, key, handler, disabled = false) {
@@ -50,6 +93,7 @@
           return node;
         }
 
+        const modes = mixModes(word);
         const heading = doc.createElement('header');
         const caption = doc.createElement('strong');
         caption.textContent = label;
@@ -75,15 +119,41 @@
           thumb.className = 'cfs-layer-thumb';
           const preview = api.layerThumbnail(id);
           if (preview) thumb.appendChild(preview);
-          const name = doc.createElement('span');
-          name.textContent = layer.name;
-          select.append(thumb, name);
-          const badge = { km: 'KM', push: word('Push', '推色') }[layer.mix] || '';
-          if (badge || layer.locked) {
-            const indicator = doc.createElement('small');
-            indicator.textContent = [badge, layer.locked ? '🔒' : ''].filter(Boolean).join(' ');
-            select.appendChild(indicator);
+          const indicator = doc.createElement('small');
+          indicator.textContent = [modes.badge(layer.mix), layer.locked ? '🔒' : ''].filter(Boolean).join(' ');
+          indicator.title = modes.label(layer.mix);
+          // Renaming swaps the row's button for a text field, which a button may not contain.
+          const naming = renaming === id;
+          let name;
+          if (naming) {
+            name = doc.createElement('input');
+            name.type = 'text';
+            name.value = layer.name;
+            name.maxLength = 64;
+            name.dataset.layerControl = 'name';
+            name.setAttribute('aria-label', word('Layer name', '图层名称'));
+            const finish = commit => {
+              if (renaming !== id) return;
+              renaming = null;
+              if (!commit || !edit('rename', id, name.value)) render();
+            };
+            name.addEventListener('keydown', event => {
+              if (event.key === 'Enter') finish(true);
+              if (event.key === 'Escape') { event.stopPropagation(); finish(false); }
+            });
+            name.addEventListener('blur', () => finish(true));
+          } else {
+            name = doc.createElement('span');
+            name.className = 'cfs-layer-name';
+            name.textContent = layer.name;
+            select.title = word('Double-click to rename', '双击改名');
+            select.append(thumb, name, indicator);
           }
+          select.addEventListener('dblclick', () => {
+            renaming = id;
+            render();
+            panel.querySelector('[data-layer-control="name"]')?.select();
+          });
           select.addEventListener('dragstart', event => {
             dragged = id;
             event.dataTransfer.setData('text/plain', String(id));
@@ -106,23 +176,21 @@
           visibility.dataset.layerControl = 'visible-' + id;
           visibility.setAttribute('aria-label', word('Show ' + layer.name, '显示' + layer.name));
           visibility.addEventListener('change', () => edit('visible', id));
-          row.append(select, visibility);
+          if (naming) {
+            const field = doc.createElement('div');
+            field.className = 'cfs-layer-select';
+            field.append(thumb, name, indicator);
+            row.append(field, visibility);
+          } else row.append(select, visibility);
           list.appendChild(row);
         }
 
         const layer = state.items.find(item => item.id === state.active);
         const { id } = layer;
         const index = state.items.indexOf(layer);
-        const options = doc.createElement('div');
-        options.className = 'cfs-layer-options';
-        const name = doc.createElement('input');
-        name.type = 'text';
-        name.value = layer.name;
-        name.maxLength = 64;
-        name.dataset.layerControl = 'name';
-        name.setAttribute('aria-label', word('Layer name', '图层名称'));
-        name.addEventListener('change', () => edit('rename', id, name.value));
-        name.addEventListener('keydown', event => { if (event.key === 'Enter') name.blur(); });
+        // Like Photoshop and Procreate: the active layer's mode and opacity sit above the list.
+        const controls = doc.createElement('div');
+        controls.className = 'cfs-layer-controls';
         const opacity = doc.createElement('label');
         const slider = doc.createElement('input');
         slider.type = 'range';
@@ -137,27 +205,25 @@
         slider.addEventListener('input', updateValue);
         slider.addEventListener('change', () => edit('opacity', id, Number(slider.value) / 100));
         opacity.append(word('Opacity', '不透明度'), slider, value);
-        const blend = doc.createElement('label');
         const mix = doc.createElement('select');
         mix.dataset.layerControl = 'mix';
-        for (const [mode, label, title] of [
-          ['normal', word('Normal', '普通'), word('Painted on its own, laid over the layers below',
-            '单独绘画，盖在下方图层上')],
-          ['km', word('KM mix', 'KM 混色'), word('Painted on its own; its pigment mixes with the layers below when shown',
-            '单独绘画；显示时颜料与下方图层 KM 混色')],
-          ['push', word('Push below', '推动下方颜料'), word(
-            'The brush mixes and smears the visible layers below as if on one canvas; this layer keeps the result. Layers above stay on top',
-            '画笔把下方可见图层当作同一张画布来混色、推色，结果存在本层；上方图层仍盖在上面')],
-        ]) {
-          const option = doc.createElement('option');
-          option.value = mode;
-          option.textContent = label;
-          option.title = title;
-          mix.appendChild(option);
+        mix.setAttribute('aria-label', word('Layer mixing mode', '图层混合模式'));
+        for (const [groupLabel, list] of [[word('Pigment', '颜料'), modes.pigment], [word('RGB', 'RGB模式'), modes.rgb]]) {
+          const group = doc.createElement('optgroup');
+          group.label = groupLabel;
+          for (const mode of list) {
+            const option = doc.createElement('option');
+            option.value = mode;
+            option.textContent = modes.label(mode);
+            option.title = modes.title(mode);
+            group.appendChild(option);
+          }
+          mix.appendChild(group);
         }
         mix.value = layer.mix;
+        mix.title = modes.title(layer.mix);
         mix.addEventListener('change', () => edit('mix', id, mix.value));
-        blend.append(word('Mixing', '混色'), mix);
+        controls.append(mix, opacity);
         const actions = doc.createElement('div');
         actions.className = 'cfs-layer-actions';
         actions.append(
@@ -205,8 +271,8 @@
             'import', () => picker.click()),
           picker,
         );
-        options.append(name, opacity, blend, actions, files);
-        panel.replaceChildren(heading, list, options);
+        files.classList.add('cfs-layer-files');
+        panel.replaceChildren(heading, controls, list, actions, files);
         list.scrollTop = scroll;
         if (focus) {
           const control = [...panel.querySelectorAll('[data-layer-control]')]
