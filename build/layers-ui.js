@@ -318,6 +318,8 @@
         );
         files.classList.add('cfs-layer-files');
         panel.replaceChildren(heading, list, files);
+        // Its height changes with the drawer and the number of layers.
+        place();
         list.scrollTop = scroll;
         if (focus) {
           const control = [...panel.querySelectorAll('[data-layer-control]')]
@@ -332,11 +334,77 @@
         trigger.focus();
       }
 
+      // The panel can be dragged by its header to anywhere inside the studio, so it
+      // need not sit over the part of the canvas being painted. It is kept inside the
+      // studio's edges (and snaps onto one it comes close to), remembers where it was
+      // left, and returns to its place under the button on a double-click.
+      const PLACE_KEY = 'mpx:layers-panel:v1';
+      const SNAP = 10;
+      let offset = { x: 0, y: 0 };
+      try {
+        const saved = JSON.parse(localStorage.getItem(PLACE_KEY));
+        if (Number.isFinite(saved?.x) && Number.isFinite(saved?.y)) offset = { x: saved.x, y: saved.y };
+      } catch (_error) {}
+      function place(next = offset) {
+        if (panel.hidden) return;
+        panel.style.transform = `translate(${next.x}px, ${next.y}px)`;
+        const box = panel.getBoundingClientRect();
+        const room = bodyEl.getBoundingClientRect();
+        // The studio may be zoomed: screen pixels to the panel's own.
+        const scale = box.width / panel.offsetWidth || 1;
+        let { x, y } = next;
+        if (box.left < room.left + SNAP) x += (room.left - box.left) / scale;
+        else if (box.right > room.right - SNAP) x += (room.right - box.right) / scale;
+        if (box.top < room.top + SNAP) y += (room.top - box.top) / scale;
+        else if (box.bottom > room.bottom - SNAP) y += (room.bottom - box.bottom) / scale;
+        offset = { x: Math.round(x), y: Math.round(y) };
+        panel.style.transform = `translate(${offset.x}px, ${offset.y}px)`;
+      }
+      const remember = () => { try { localStorage.setItem(PLACE_KEY, JSON.stringify(offset)); } catch (_error) {} };
+      const onHeader = event => event.target.closest('header') && !event.target.closest('button');
+      let drag = null;
+      let pressed = 0;
+      panel.addEventListener('pointerdown', event => {
+        if (event.button !== 0 || !onHeader(event)) return;
+        // Capturing the pointer keeps dblclick from reaching the header, so a second
+        // press soon after the first is read here as the double-click.
+        // Only a press that did not drag counts as the first (see drop).
+        const again = pressed && event.timeStamp - pressed < 400;
+        pressed = 0;
+        if (again) {
+          place({ x: 0, y: 0 });
+          remember();
+          event.preventDefault();
+          return;
+        }
+        const scale = panel.getBoundingClientRect().width / panel.offsetWidth || 1;
+        drag = { id: event.pointerId, x: event.clientX, y: event.clientY, from: offset, scale };
+        panel.setPointerCapture(event.pointerId);
+        panel.dataset.dragging = 'true';
+        event.preventDefault();
+      });
+      panel.addEventListener('pointermove', event => {
+        if (drag?.id !== event.pointerId) return;
+        place({ x: drag.from.x + (event.clientX - drag.x) / drag.scale, y: drag.from.y + (event.clientY - drag.y) / drag.scale });
+      });
+      const drop = event => {
+        if (drag?.id !== event.pointerId) return;
+        if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 4) pressed = event.timeStamp;
+        drag = null;
+        delete panel.dataset.dragging;
+        remember();
+      };
+      panel.addEventListener('pointerup', drop);
+      panel.addEventListener('pointercancel', drop);
+      // The studio resizing must not leave the panel outside it.
+      new ResizeObserver(() => place()).observe(bodyEl);
+
       trigger.addEventListener('click', () => {
         if (!panel.hidden) { close(); return; }
         panel.hidden = false;
         trigger.setAttribute('aria-expanded', 'true');
         render();
+        place();
         panel.querySelector('[aria-pressed="true"]')?.focus();
       });
       panel.addEventListener('keydown', event => {
