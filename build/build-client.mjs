@@ -1185,77 +1185,134 @@ const OVERRIDES = `
     background: rgba(0, 0, 0, 0.55);
 }
 .mpx-modal[hidden] { display: none; }
+/* Head and foot stay put; only the body between them scrolls. */
 .mpx-modal-card {
-    width: min(340px, calc(100% - 32px));
-    max-height: calc(100% - 32px);
-    overflow: auto;
+    width: min(360px, calc(100% - 24px));
+    max-height: calc(100% - 24px);
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 16px;
-    border-radius: 10px;
+    border-radius: 12px;
     border: 1px solid var(--border, #41454a);
     background: var(--surface, #2c2f32);
     color: var(--text, #e8eaed);
     font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+    overflow: hidden;
 }
-.mpx-modal-card h3 { margin: 0; font-size: 14px; font-weight: 600; }
-.mpx-version { margin-left: 8px; font-size: 11px; font-weight: 400; color: var(--muted, #9aa0a6); }
 .mpx-modal-card:focus { outline: none; }
+.mpx-modal-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 16px 12px;
+    border-bottom: 1px solid var(--border, #41454a);
+}
+.mpx-modal-head h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.mpx-version { font-size: 11px; color: var(--muted, #a5aab0); font-variant-numeric: tabular-nums; }
+.mpx-modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 4px 16px 16px;
+}
 .mpx-section {
-    margin: 2px 0 0;
+    margin: 12px 2px 0;
     font-size: 11px;
+    font-weight: 600;
     letter-spacing: 0.04em;
-    text-transform: uppercase;
     color: var(--muted, #a5aab0);
 }
-.mpx-divider { height: 1px; margin: 4px 0; background: var(--border, #41454a); }
+/* A group of rows on a darker inset, hairlines between the rows. */
+.mpx-box {
+    display: flex;
+    flex-direction: column;
+    border-radius: 8px;
+    border: 1px solid var(--border, #41454a);
+    background: var(--panel, #252729);
+}
+.mpx-box > * { padding: 8px 10px; min-height: 28px; }
+.mpx-box > * + * { border-top: 1px solid var(--border, #41454a); }
+.mpx-live { display: flex; flex-direction: column; gap: 6px; }
+.mpx-live[hidden] { display: none; }
 .mpx-field { display: flex; align-items: center; gap: 10px; }
-.mpx-field > label { flex: 1 1 auto; font-size: 12px; color: var(--muted, #a5aab0); white-space: nowrap; }
-/* Rows whose control is wide (a picker, four format buttons) stack instead of squeezing
+.mpx-field > label { flex: 1 1 auto; font-size: 12px; color: var(--text, #e8eaed); white-space: nowrap; }
+.mpx-value { font-size: 12px; color: var(--muted, #a5aab0); }
+.mpx-value b { color: var(--text, #e8eaed); font-weight: 600; font-variant-numeric: tabular-nums; }
+/* Rows whose control is wide (a picker, the format buttons) stack instead of squeezing
    the label into two lines inside a narrow panel. */
 .mpx-field-col { flex-direction: column; align-items: stretch; gap: 6px; }
-.mpx-btn-row { display: flex; flex-wrap: wrap; gap: 6px; }
-.mpx-btn-row .mpx-pick-btn { margin-left: 0; }
-.mpx-seg-formats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
-.mpx-seg-formats button:disabled { cursor: default; opacity: 1; }
-.mpx-seg-formats button {
+.mpx-path {
+    margin: 0;
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--muted, #a5aab0);
+    overflow-wrap: anywhere;
+}
+.mpx-btn-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.mpx-btn-row .mpx-pick-btn {
+    margin-left: 0;
     padding: 0 4px;
-    min-width: 0;
+    border-radius: 6px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 11px;
 }
-.mpx-field input[type="number"] {
-    width: 74px;
-    padding: 4px 6px;
+.mpx-field input[type="number"], .mpx-modal-row input[type="number"] {
+    width: 64px;
+    height: 26px;
+    padding: 0 6px;
     text-align: right;
     font: inherit;
+    font-size: 12px;
     font-variant-numeric: tabular-nums;
     color: inherit;
-    background: var(--panel, #252729);
+    background: var(--surface, #2c2f32);
     border: 1px solid var(--border, #41454a);
     border-radius: 6px;
 }
-.mpx-seg { display: flex; gap: 4px; }
+.mpx-field input[type="number"]:focus, .mpx-modal-row input[type="number"]:focus {
+    outline: none;
+    border-color: var(--accent, #579ce0);
+}
+/* One pill track; the chosen option is the raised pill inside it. */
+.mpx-seg {
+    display: flex;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 8px;
+    background: var(--surface, #2c2f32);
+    border: 1px solid var(--border, #41454a);
+}
 .mpx-seg button {
-    height: 26px;
+    flex: 1 1 0;
+    min-width: 0;
+    height: 24px;
     padding: 0 12px;
     font: inherit;
     font-size: 12px;
     color: var(--muted, #a5aab0);
     background: transparent;
-    border: 1px solid var(--border, #41454a);
+    border: 0;
     border-radius: 6px;
     cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
+.mpx-seg button:hover { color: var(--text, #e8eaed); }
 .mpx-seg button[aria-pressed="true"] {
     background: var(--accent, #579ce0);
-    border-color: var(--accent, #579ce0);
     color: #10151c;
     font-weight: 600;
 }
+.mpx-field:not(.mpx-field-col) > .mpx-seg { flex: 0 0 auto; }
+.mpx-field:not(.mpx-field-col) > .mpx-seg button { flex: 0 0 auto; min-width: 56px; }
+.mpx-seg-formats { gap: 4px; }
+.mpx-seg-formats button:disabled { cursor: default; opacity: 1; }
 .mpx-mode-pill {
     /* Far right of the status row; the ask button is centred over the row. */
     margin-left: auto;
@@ -1465,41 +1522,38 @@ const OVERRIDES = `
     color: #10151c;
     font-weight: 600;
 }
-.mpx-modal-row { display: flex; align-items: center; gap: 10px; }
+.mpx-modal-row { display: flex; align-items: center; gap: 12px; }
 /* The slider reuses the app's own .custom-range track and thumb; the input only
    carries the value and the keyboard behaviour. */
 .mpx-range-input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; }
 .mpx-modal-row .custom-range-wrap { flex: 1 1 auto; min-width: 0; }
-.mpx-modal-row input[type="number"] {
-    width: 74px;
-    padding: 4px 6px;
-    text-align: right;
-    font: inherit;
-    font-variant-numeric: tabular-nums;
-    color: inherit;
-    background: var(--panel, #252729);
-    border: 1px solid var(--border, #41454a);
-    border-radius: 6px;
+.mpx-hint { margin: 0 2px; font-size: 11px; line-height: 1.5; color: var(--muted, #a5aab0); }
+.mpx-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 12px 16px;
+    border-top: 1px solid var(--border, #41454a);
 }
-.mpx-hint { margin: 0; font-size: 12px; color: var(--muted, #a5aab0); }
-.mpx-hint b { color: var(--text, #e8eaed); font-variant-numeric: tabular-nums; }
-.mpx-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .mpx-actions button {
-    height: 28px;
-    padding: 0 14px;
+    height: 30px;
+    min-width: 72px;
+    padding: 0 16px;
     font: inherit;
     color: inherit;
     background: transparent;
     border: 1px solid var(--border, #41454a);
-    border-radius: 6px;
+    border-radius: 8px;
     cursor: pointer;
 }
+.mpx-actions button:hover { background: #3a3d41; }
 .mpx-actions button[data-mpx-apply] {
     background: var(--accent, #579ce0);
     border-color: var(--accent, #579ce0);
     color: #10151c;
     font-weight: 600;
 }
+.mpx-actions button[data-mpx-apply]:hover { filter: brightness(1.08); }
 .mpx-actions button:disabled { opacity: 0.55; cursor: default; }
 .mpx-notice {
     position: sticky;

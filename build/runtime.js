@@ -1020,8 +1020,14 @@ __MPX_VENDOR__
       modal.hidden = true;
       modal.innerHTML = [
         '<div class="mpx-modal-card" role="dialog" aria-modal="true" aria-labelledby="mpx-settings-title" tabindex="-1">',
-        `<h3 id="mpx-settings-title">${t('Settings')}<span class="mpx-version">v${__MPX_VERSION__}</span></h3>`,
+        '<header class="mpx-modal-head">',
+        `<h3 id="mpx-settings-title">${t('Settings')}</h3>`,
+        `<span class="mpx-version">v${__MPX_VERSION__}</span>`,
+        '</header>',
+        '<div class="mpx-modal-body">',
+
         `<p class="mpx-section">${t('Canvas resolution')}</p>`,
+        '<div class="mpx-box">',
         '<div class="mpx-modal-row">',
         '<div class="custom-range-wrap">',
         '<input type="range" data-mpx-range aria-label="canvas width in pixels" class="mpx-range-input">',
@@ -1029,41 +1035,50 @@ __MPX_VENDOR__
         '</div>',
         '<input type="number" data-mpx-number aria-label="canvas width in pixels">',
         '</div>',
-        `<p class="mpx-hint">${t('Canvas')} <b data-mpx-px></b> px</p>`,
-        '<div class="mpx-divider"></div>',
+        `<div class="mpx-field"><label>${t('Canvas')}</label><span class="mpx-value"><b data-mpx-px></b> px</span></div>`,
+        '</div>',
+        `<p class="mpx-hint">${t('Resizing resamples the painting and resets the undo history.')}</p>`,
+
         `<p class="mpx-section">${t('Recording folder')}</p>`,
+        '<div class="mpx-box">',
         `<div class="mpx-field mpx-field-col"><label>${t('Save to')}</label>`
+          + '<p class="mpx-path" data-mpx-record-dir></p>'
           + `<div class="mpx-btn-row">`
           + `<button type="button" class="mpx-pick-btn" data-mpx-record-pick>${t('Choose folder…')}</button>`
           + `<button type="button" class="mpx-pick-btn" data-mpx-record-clear>${t('Default')}</button>`
           + `<button type="button" class="mpx-pick-btn" data-mpx-record-open>${t('Open folder')}</button>`
           + '</div></div>',
-        '<p class="mpx-hint" data-mpx-record-dir></p>',
         `<div class="mpx-field mpx-field-col"><label>${t('Export format')}</label>`
           + '<div class="mpx-seg mpx-seg-formats" role="group">'
           + RECORD_FORMATS.map((format) => `<button type="button" data-mpx-format="${format}">${RECORD_FORMAT_LABELS[format]}</button>`).join('')
           + '</div></div>',
+        '</div>',
         `<p class="mpx-hint">${t('Pick any: each recording is saved in every chosen format. MP4 and GIF need ffmpeg installed on this computer; without it only the WebM is saved.')}</p>`,
-        '<div class="mpx-divider"></div>',
+
         `<p class="mpx-section">${t('When the agent looks')}</p>`,
+        '<div class="mpx-box">',
         `<div class="mpx-field"><label>${t('Mode')}</label><div class="mpx-seg">`
           + `<button type="button" data-mpx-mode="manual">${t('Manual')}</button>`
           + `<button type="button" data-mpx-mode="realtime">${t('Live')}</button>`
           + '</div></div>',
-        '<div data-mpx-live-rows>',
+        '</div>',
+        '<div class="mpx-live" data-mpx-live-rows>',
+        '<div class="mpx-box">',
         `<div class="mpx-field"><label>${t('Every N strokes')}</label>`
           + '<input type="number" data-mpx-strokes min="1" max="50" step="1"></div>',
         `<div class="mpx-field"><label>${t('Pixel change at least (%)')}</label>`
           + '<input type="number" data-mpx-change min="0" max="100" step="1"></div>',
         `<div class="mpx-field"><label>${t('Minimum gap (s)')}</label>`
           + '<input type="number" data-mpx-cooldown min="0" max="600" step="5"></div>',
+        '</div>',
         `<p class="mpx-hint">${t('Brush events collect in an inbox; the agent is asked to look only when a threshold is met and the gap has passed, and it is asked for a thumbnail first — a closer look is its own call. Apply per stroke: every stroke, or the pixel difference from the previous frame.')}</p>`,
         '</div>',
-        `<p class="mpx-hint">${t('Resizing resamples the painting and resets the undo history.')}</p>`,
-        '<div class="mpx-actions">',
+
+        '</div>',
+        '<footer class="mpx-actions">',
         `<button type="button" data-mpx-cancel>${t('Cancel')}</button>`,
         `<button type="button" data-mpx-apply>${t('Apply')}</button>`,
-        '</div></div>',
+        '</footer></div>',
       ].join('');
       // Overlay a sibling of the scrolling body so it covers the panel viewport,
       // not the taller scroll content.
