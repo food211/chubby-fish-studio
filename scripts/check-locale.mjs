@@ -39,6 +39,9 @@ export async function run() {
   g.check(navigatorUse === 0, 'panel chrome does not read navigator', `${navigatorUse} use(s)`)
   g.check(src.includes('ctx.locale.register('), 'dictionary is registered with ctx.locale')
   g.check(src.includes('ctx.locale.bind('), 'translator comes from ctx.locale.bind')
-  g.check(src.includes('ctx.locale.subscribe') || src.includes("'locale/change'"), 'language changes are subscribed')
+  g.check(src.includes("ctx.on('locale/change'"), 'language switches are subscribed')
+  g.check(!src.includes('ctx.locale.subscribe'), 'no remount on dictionary-only revisions')
+  g.check(src.includes('__mpxBoot(shim, window, storage, alertShim, appLanguage())'), 'the app boots in the host language')
+  g.check(!src.includes('langBtn'), 'no second language switch inside the panel')
   return g.results
 }

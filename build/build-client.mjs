@@ -139,7 +139,11 @@ const JS_ORDER = [
 let vendor = JS_ORDER.map((rel) => {
   const body = rel === '@bridge' ? BRIDGE_STUB : read(rel)
   const tail = rel === 'js/i18n.js'
+    // The host's locale is the panel's only language source: the app's own choice
+    // (saved pick, navigator) is overridden at boot, and a host switch remounts the panel.
     ? '\nI18N.init(); // app.html used to call this before loading the rest\n'
+      + "if (!I18N.translations[__mpxLanguage]) throw new Error('no app dictionary for language ' + __mpxLanguage);\n"
+      + 'I18N.setLang(__mpxLanguage);\n'
     : ''
   return `\n// ---------------------------------------------------------------- ${rel === '@bridge' ? 'stub: js/ps-bridge.js' : rel}\n${body}${tail}`
 }).join('\n')
@@ -955,6 +959,8 @@ return {
 `
 
 vendor = replaceOnce(vendor, 'gl.shaderSource(shader, source);', 'gl.shaderSource(shader, type === gl.FRAGMENT_SHADER ? __mpxMaskShader(__mpxCoverageShader(source)) : source);', 'paint mask and coverage shaders')
+// The language button is gone from the markup (the host owns the language).
+vendor = replaceOnce(vendor, '    initLangToggle();\n', '', 'language button wiring')
 vendor = replaceOnce(vendor, '        return program;', '        __mpxRegisterMask(gl, program);\n        return program;', 'paint mask uniforms')
 // A smudge with the watercolor tip wets the paper but lays no colour, so the
 // end-of-stroke pass that deposits the brush colour along the wet edge is the
@@ -1046,6 +1052,12 @@ css = css.replace(/\bbody:not\(\.app-ready\)/g, '.mpx-body:not(.app-ready)')
 markup = markup.replace(/[ \t]*<button id="importBtn"[\s\S]*?<\/button>\r?\n?/, '')
 markup = markup
   .replace('data-i18n-title="rectSelectTool" title="Select area to PS"', 'title="Save as PNG"')
+
+// The language follows the host's own setting; a second switch inside the panel could
+// only ever relabel part of it.
+const langButton = /[ \t]*<button id="langBtn"[^>]*>[^<]*<\/button>\r?\n?/
+if (!langButton.test(markup)) problems.push('missing patch target: language button markup')
+markup = markup.replace(langButton, '')
 
 // The upstream app was a page; in a panel every viewport-anchored layer anchors to the panel.
 css = css.replace(/position:\s*fixed/g, 'position: absolute')

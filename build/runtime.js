@@ -28,8 +28,6 @@ window.__ModuleLoader__.load({
       "Open folder": "打开文件夹",
       "● Recording": "● 录制中",
       "recording failed": "录制失败",
-      "Reload the page (the painting is saved first)": "刷新页面（会先保存画面）",
-      "Reload the page": "刷新页面",
       "Could not save layers. The page is still open.": "图层保存失败，页面仍然打开。",
       "Reload the panel": "重载面板",
       "Reload the whole page": "重载整个界面",
@@ -113,6 +111,14 @@ window.__ModuleLoader__.load({
     const DICT_EN = Object.fromEntries(Object.keys(DICT_ZH).map((key) => [key, key]));
     /** Bound by the plugin once the locale service is available. */
     let localeTranslate = null;
+    /** The host locale service, so the app's own toolbars boot in the same language. */
+    let localeService = null;
+    /** Map the host's active locale onto one the app ships (en / zh / ja); the rest read English. */
+    function appLanguage() {
+      if (!localeService) throw new Error('locale service is not bound yet');
+      const primary = String(localeService.getSnapshot().active || '').toLowerCase().split('-')[0];
+      return primary === 'zh' || primary === 'ja' ? primary : 'en';
+    }
     function t(key, params) {
       if (localeTranslate) return localeTranslate(key, params);
       if (!params) return key;
@@ -184,7 +190,7 @@ window.__ModuleLoader__.load({
       };
     }
 
-    function __mpxBoot(document, window, localStorage, alert) {
+    function __mpxBoot(document, window, localStorage, alert, __mpxLanguage) {
       const frameClock = makeFrameClock();
       const requestAnimationFrame = frameClock.request;
       const cancelAnimationFrame = frameClock.cancel;
@@ -686,7 +692,7 @@ __MPX_VENDOR__
         bodyEl.appendChild(box);
         window.setTimeout(() => { try { box.remove() } catch (_error) {} }, 9000);
       };
-      const api = __mpxBoot(shim, window, storage, alertShim);
+      const api = __mpxBoot(shim, window, storage, alertShim, appLanguage());
 
       return { rootEl, bodyEl, shadow, api, sessionId, source: null, heartbeat: 0 };
     }
@@ -958,8 +964,8 @@ __MPX_VENDOR__
       reloadButton.type = 'button';
       reloadButton.className = 'mpx-reload-btn';
       reloadButton.textContent = '↻';
-      reloadButton.title = t('Reload the page (the painting is saved first)');
-      reloadButton.setAttribute('aria-label', t('Reload the page'));
+      reloadButton.title = t('Reload (the painting is saved first)');
+      reloadButton.setAttribute('aria-label', t('Reload'));
       titleCell.appendChild(reloadButton);
 
       // Two levels: rebuild this panel only, or reload the page when the bundle changed.
@@ -1461,13 +1467,6 @@ __MPX_VENDOR__
         closeAsk();
       }, true);
 
-      // The panel's own language switch rewrites the app's copy; match it here so the
-      // chrome never disagrees with the toolbars next to it.
-      function relabelChrome() {
-        askButton.textContent = t('Show the fish');
-        reloadButton.title = t('Reload (the painting is saved first)');
-        reloadButton.setAttribute('aria-label', t('Reload'));
-      }
 
       // ---- bypass recording: the panel's own button, and the surface the agent uses
       const recorder = api.recorder;
@@ -1595,7 +1594,7 @@ __MPX_VENDOR__
         }
       });
 
-      return { refreshLabel, refreshMode, relabelChrome };
+      return { refreshLabel, refreshMode };
     }
 
     /**
@@ -1624,7 +1623,7 @@ __MPX_VENDOR__
       });
     }
 
-    /** Rebuild the open panel after the app's language changed; a closed one re-mounts later. */
+    /** Rebuild the open panel after the host's language changed; a closed one re-mounts later. */
     function remountForLocale() {
       if (CACHE) remountPanel(CACHE);
     }
@@ -1724,25 +1723,10 @@ __MPX_VENDOR__
             window.setTimeout(() => { try { loader.remove() } catch (_error) {} }, 300);
           }
           try { controller.settingsHandle.refreshLabel() } catch (_error) {}
-          try { controller.settingsHandle.relabelChrome() } catch (_error) {}
           controller.layersUi.render();
-          // Some data-i18n nodes are missed by the app's own pass; fill them now and
-          // again whenever the panel's language switch runs.
+          // Some data-i18n nodes are missed by the app's own pass; fill them now.
           try { controller.api.translateDom() } catch (_error) {}
           try { renderInstructions(controller.bodyEl) } catch (_error) {}
-          try {
-            const langButton = controller.bodyEl.querySelector('#langBtn');
-            if (langButton) {
-              langButton.addEventListener('click', () => {
-                window.setTimeout(() => {
-                  try { controller.api.translateDom() } catch (_e) {}
-                  try { renderInstructions(controller.bodyEl) } catch (_e) {}
-                  try { controller.settingsHandle.relabelChrome() } catch (_e) {}
-                  controller.layersUi.render();
-                }, 0);
-              });
-            }
-          } catch (_error) {}
           schedulePush(controller, 400);
           return result;
         }).catch((error) => {
@@ -1833,9 +1817,10 @@ __MPX_VENDOR__
         // these dictionaries, so a Settings change reaches them without a page reload.
         ctx.effect(() => ctx.locale.register(NAMESPACE, { zh: DICT_ZH, en: DICT_EN }), 'chubby-fish-studio: dictionary');
         localeTranslate = ctx.locale.bind(NAMESPACE);
-        ctx.effect(() => (typeof ctx.locale.subscribe === 'function'
-          ? ctx.locale.subscribe(() => remountForLocale())
-          : ctx.on('locale/change', () => remountForLocale())), 'chubby-fish-studio: locale subscription');
+        localeService = ctx.locale;
+        // Only a real switch rebuilds the panel: subscribe() also fires on every dictionary
+        // registration, which would remount the canvas whenever another plugin loads.
+        ctx.on('locale/change', () => remountForLocale());
 
         ctx.effect(() => ctx.sidebarRightTabs.register({
           id: TAB_ID,

@@ -34,6 +34,8 @@ const mountHook = '    // ------------------------------------------------------
 const source = await readFile(new URL('../client.js', import.meta.url), 'utf8')
 assert(source.includes(mountHook))
 const client = source.replace(mountHook, `
+    // The plugin binds the host locale service in apply(); this page mounts without it.
+    localeService = { getSnapshot: () => ({ active: 'en' }) };
     window.mountTestStudio = (id, project) => {
       mountCanvas(document.querySelector('main'), id, {}, project);
       return CACHE;
