@@ -15,14 +15,17 @@
 
 ## 导出格式（面板设置）
 
-| 选项 | 结果 | 依赖 |
-|---|---|---|
-| `both`（默认） | webm + mp4 | mp4 需要宿主有 ffmpeg |
-| `webm` | 只留 webm（会补时长索引） | 补索引也需要 ffmpeg |
-| `mp4` | 转成 mp4 后**删掉** webm | ffmpeg |
-| `gif` | 转成 gif 后**删掉** webm（fps 12、宽 680、调色板抖动） | ffmpeg |
+用户在面板里勾选要哪些格式，可以多选，每种各存一份（默认 WebM + MP4）：
 
-没有 ffmpeg 时不会失败，只是留下没有时长索引的 webm——播放器可能显示未知时长，用 `ffmpeg -i in.webm -c copy out.webm` 修。
+| 格式 | 结果 | 依赖 |
+|---|---|---|
+| WebM | 录下来的原片（会补时长索引） | 补索引需要 ffmpeg |
+| MP4 | 由原片转出 | ffmpeg |
+| GIF | 由原片转出（fps 12、宽 680、调色板抖动） | ffmpeg |
+
+没勾 WebM 时，其他格式都转成功后才删掉原片；有任何一种转换失败，原片会留下，结果里会报告哪种失败。
+
+没有 ffmpeg 时不会失败，只存 WebM（没有时长索引，播放器可能显示未知时长，用 `ffmpeg -i in.webm -c copy out.webm` 修），结果里会说明 MP4 / GIF 没有生成。
 
 ## 宣传用的裁剪配方
 

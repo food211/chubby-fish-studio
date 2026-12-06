@@ -9,7 +9,7 @@
 
 **One canvas in the right sidebar, shared by you and the AI**: real pigment mixing, real wet-on-wet bleeding. Paint on the same canvas as your AI.
 
-MIT · v0.10.0 · a plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
+MIT · v0.11.0 · a plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 
 > Questions, feature wishes, or just want to see what others painted: [the plugin thread in Discussions](https://github.com/deepseek-ai/deepseek-harness/discussions/13604).
 
@@ -69,6 +69,8 @@ After that, **🐟 肥鱼画室** appears **at the foot of the left sidebar, nex
 
 > Requires DSH 0.2.x.
 
+**Upgrading**: there is no separate update package; installing fetches whatever is newest in the repository at that moment. To upgrade, uninstall Chubby Fish Studio on the **Plugins** page and install it again from the same address. Your paintings, layers and settings live in DSH's data folder (`~/.dsh`), not in the plugin, so they are still there afterwards. To stay on one version, add it to the address, e.g. `github:food211/chubby-fish-studio#v0.11.0`.
+
 ## Painting with it
 
 It can look at the whole painting or at just one part of it. Say where you want it to look.
@@ -100,7 +102,7 @@ This plugin uses up a fair amount of tokens. Please use it with that in mind.
 | Alt + left / right click the canvas | Pick a colour from the painting |
 | Size / strength / wetness sliders | Brush size, pigment strength, paper wetness |
 | Brush buttons | Six brushes: watercolour, round solid, soft edge, flat, dry, splatter |
-| Smudge tool | Drag existing paint along a path, like a fingertip |
+| Smudge tool | A clean brush with no colour: pushes the paint already there around and mixes it |
 | Pen pressure | Pressure from a stylus |
 | Mixing area | Drag colours in to mix by hand, strength on a slider |
 | Save button | Save as PNG |
@@ -123,7 +125,7 @@ This plugin uses up a fair amount of tokens. Please use it with that in mind.
 | Flat | At strength 100 a solid block; small size with strength 75–90 becomes a pencil line |
 | Dry | Like a brush that has dried out: split bristles, breaks, roughness. Use it sparingly |
 | Splatter | Scattered dots, no solid core |
-| Smudge (tool) | Drag existing paint along a path |
+| Smudge (tool) | Pushes and mixes existing paint; a push fades out after a short way. Dry and splatter tips leave streaks; the watercolor tip does not push but wets the paper, and the paint bleeds through the wet area |
 
 Widths are the easiest thing to misjudge: round, flat and soft edge are roughly the size on the slider, while watercolour, dry and splatter are about **twice** that.
 
@@ -145,11 +147,11 @@ Pigment mixes the way real pigment does, not like RGB: blue + yellow turns green
 
 ## Recording
 
-Click **the ● at the bottom left of the panel** to start / stop. When it stops, the clip is not a browser download — it is **saved into the folder you picked**, converted to the format you chose (webm / mp4 / gif) and ready to post. What you record and what the agent records land in the same place.
+Click **the ● at the bottom left of the panel** to start / stop. When it stops, the clip is not a browser download — it is **saved into the folder you picked**, converted to the formats you ticked (WebM / MP4 / GIF, any combination, one file each) and ready to post. What you record and what the agent records land in the same place.
 
 - **⚙ → open folder** opens Explorer at that directory, creating it first if you have not recorded yet
 - The toast after saving also has "open folder"
-- mp4 / gif need ffmpeg on your machine; without it, keep webm — it plays fine
+- MP4 / GIF need ffmpeg on your machine; without it only the WebM is saved, and the panel says so
 - If saving ever fails it falls back to a browser download and says so
 
 ## Privacy
@@ -161,7 +163,9 @@ Click **the ● at the bottom left of the panel** to start / stop. When it stops
 ## Layers
 
 - One canvas per session. Open **Layers** to manage independent paint layers. Brushes, smudge and Clear affect the active visible, unlocked layer. Layer changes and strokes share the undo history.
-- Layers use normal compositing by default. Enable **KM mix with layers below** on a layer to mix pigment spectrally where its strokes overlap visible paint below. Both layers remain editable. The canvas, eyedropper and PNG use the same composite.
+- A new layer is **Normal**: the brush mixes and pushes the visible layers below as if they were one canvas and keeps the result on its own layer, so painting in layers gives the same colour as painting on one.
+- Each layer can take a blend mode (Multiply, Screen, Overlay, Soft Light, Hue and the rest, 16 in all, as in Photoshop), with the paper taking part in the blend. Strokes within a layer always mix as pigment. The canvas, eyedropper and PNG use the same composite.
+- The layer panel: the small arrow on a layer opens its blend mode, opacity and move up, move down, duplicate, lock and delete; double-click renames, dragging reorders, the eye shows and hides. Drag the panel by its title to anywhere inside the studio; double-click the title to put it back.
 - Sessions autosave editable layers. The layer panel also saves and opens `.cfs` projects. Use PNG to share the rendered painting.
 
 ## Known limitations
