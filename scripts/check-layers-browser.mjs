@@ -311,6 +311,29 @@ try {
   const smeared = await raster(560, 80)
   assert(smeared[3] > 120 && smeared[2] > smeared[0] + 60, `smudge pushed ${smeared}`)
   assert((await raster(600, 80))[3] <= 8, 'a push runs on instead of dying out')
+  // The watercolor tip wets the paper instead of pushing: the paint bleeds out
+  // sideways while the water dries, and no brush colour is laid or deposited.
+  // The thick paint itself is a store and is not washed out.
+  await addIndependent()
+  for (let index = 0; index < 3; index++) await brush('#3a7fa8', 100, [[300, 30], [300, 130]], { size: 50 })
+  const fringe = async () => {
+    let cover = 0
+    // Just outside the stroke's edge, where there was next to no paint. The tip is
+    // a random scatter of dots, so wetness is patchy: read a patch, not a pixel.
+    for (const y of [68, 74, 80, 86, 92]) for (const x of [244, 248, 252, 256]) cover += (await raster(x, y))[3]
+    return cover
+  }
+  const dryFringe = await fringe()
+  const dryCore = await raster(300, 80)
+  await brush('#000000', 80, [[300, 60], [300, 100]], { tool: 'smudge', size: 40, brushType: 'watercolor' })
+  // The flow runs once per frame while the paper dries; run it here rather than wait on the clock.
+  await run(() => { for (let frame = 0; frame < 40; frame++) window._painter._applyWetBleed() })
+  const wetFringe = await fringe()
+  assert(wetFringe > dryFringe + 100, `wet smudge did not bleed: ${dryFringe} -> ${wetFringe}`)
+  const bled = await raster(266, 80)
+  assert(bled[3] === 0 || bled[2] > bled[0] + 40, `wet smudge laid colour: ${bled}`)
+  const wetCore = await raster(300, 80)
+  assert(wetCore[3] >= dryCore[3] - 12 && wetCore[2] > wetCore[0] + 60, `wet smudge washed out the stroke: ${dryCore} -> ${wetCore}`)
 
   // A push layer over an opaque blue band. A weak yellow dab mostly drags the
   // blue around, as it would on one canvas; on a normal layer the dab lands on

@@ -9859,7 +9859,7 @@ function addStrokePoint(x, y, extra = {}) {
 function endStroke() {
     if (currentStroke && currentStroke.points.length > 0) {
         if (painter) painter.startHeatmapFadeOut();
-        if (painter && currentBrush.type === 'watercolor') {
+        if (painter && currentBrush.type === 'watercolor' && currentStroke.type !== 'smudge') {
             painter._wetIsDrawing = false;
             painter._applyDepositColor(); // 内部 RAF 渐进，末帧自动 flush + clearDepositHeatmap
         }
@@ -10518,8 +10518,12 @@ function __mpxCoverageShader(source) {
         if (!patched.includes(canvasRead) || !patched.includes('mpxBake(') || !patched.includes('vec4 sampleSmudgeColor('))
             throw new Error('Brush shader no longer matches the layer view patch');
         const brushCoverage = 'float aBrush = radialFalloff * brushAlpha;';
-        if (!patched.includes(brushCoverage)) throw new Error('Brush shader no longer matches the smudge patch');
+        const outsideTip = 'if (brushAlpha < 0.01) discard;';
+        if (!patched.includes(brushCoverage) || !patched.includes(outsideTip))
+            throw new Error('Brush shader no longer matches the smudge patch');
         return patched
+            // The wet flow covers the canvas, not a brush tip.
+            .replace(outsideTip, 'if (brushAlpha < 0.01 && !u_mpxFlow) discard;')
             .replace(canvasRead, canvasRead + '\n            vec4 mpxLayer = texture(u_canvasTexture, canvasUV);')
             .replace(brushCoverage, brushCoverage + `
             if (u_mpxSmear) {
@@ -10527,15 +10531,43 @@ function __mpxCoverageShader(source) {
                 // mixes it into what lies under the brush. Paint and coverage travel
                 // together, so dragging out of a stroke carries the stroke along and
                 // dragging bare paper in thins it.
-                vec2 sourceUV = (v_canvasCoord - u_mpxSmearStep) / u_resolution;
+                vec2 pull = u_mpxSmearStep;
+                float flow = 1.0;
+                vec4 here = mpxView(canvasUV);
+                if (u_mpxFlow) {
+                    // Wet flow, run over the whole canvas each frame while the paper
+                    // dries: paint moves a little where the paper is wet, more the
+                    // wetter it is, unevenly as paper fibres take water. Each pixel
+                    // pulls from its own direction, and only from paper that is wet too.
+                    float wetHere = texture(u_wetHeatmap, canvasUV).r;
+                    if (wetHere < 0.02) discard;
+                    // The frame sets the direction; a pixel only leans off it a little and
+                    // the fibre varies smoothly, so the grain stays fine, not speckled.
+                    // The grain belongs to paint soaking into paper: inside full-bodied
+                    // paint the pixels flow together, or the mix shimmers as it settles.
+                    float grain = 1.0 - smoothstep(0.5, 0.95, here.a);
+                    float turn = (mpxHash(floor(v_canvasCoord)) - 0.5) * 1.6 * grain;
+                    float fibre = mix(0.5, mpxNoise(v_canvasCoord / 5.0), grain);
+                    float c = cos(turn), s = sin(turn);
+                    pull = vec2(c * pull.x - s * pull.y, s * pull.x + c * pull.y) * mix(0.7, 1.3, fibre);
+                    vec2 wetUV = (v_canvasCoord - pull) / u_resolution;
+                    wetUV.y = 1.0 - wetUV.y;
+                    float wetThere = texture(u_wetHeatmap, clamp(wetUV, 0.0, 1.0)).r;
+                    flow = smoothstep(0.02, 0.2, wetHere) * step(0.02, wetThere) * mix(0.7, 1.3, fibre);
+                }
+                vec2 sourceUV = (v_canvasCoord - pull) / u_resolution;
                 sourceUV.y = 1.0 - sourceUV.y;
                 bool inside = sourceUV == clamp(sourceUV, 0.0, 1.0);
-                vec4 here = mpxView(canvasUV);
                 vec4 carried = inside ? mpxView(sourceUV) : here;
                 // Paint pushed into thinner paint or bare paper spreads thin as it goes,
                 // so a push fades out instead of running on. Within paint as thick as
                 // itself nothing is lost, and paper dragged in thins as before.
-                if (carried.a > here.a) carried.a = here.a + (carried.a - here.a) * u_mpxSmearKeep;
+                // Wet paint thins by the hop instead: paint arrives at a share of what
+                // its neighbour holds, so it settles into a halo that pales outwards
+                // however long the paper stays wet.
+                if (carried.a > here.a) carried.a = u_mpxSmearWet
+                    ? max(here.a, carried.a * u_mpxSmearKeep)
+                    : here.a + (carried.a - here.a) * u_mpxSmearKeep;
                 vec4 layer = texture(u_canvasTexture, canvasUV);
                 vec4 layerSource = inside ? texture(u_canvasTexture, sourceUV) : layer;
                 // A clean brush pushes with its whole face, easing off only near the rim;
@@ -10543,9 +10575,15 @@ function __mpxCoverageShader(source) {
                 float face = 1.0 - smoothstep(0.6, 1.0, distToCenter / max(u_brushRadius, 0.0001));
                 // A wet tip has no dry bristles to streak with.
                 float touch = u_mpxSmearWet ? 1.0 : brushAlpha;
-                float k = clamp(touch * face * u_mpxSmearRate, 0.0, 1.0);
-                float alpha = mix(here.a, carried.a, k);
-                float layerAlpha = mix(layer.a, layerSource.a, k);
+                float k = clamp((u_mpxFlow ? flow : touch * face) * u_mpxSmearRate, 0.0, 1.0);
+                // Water carries a little paint out of thick paint into wet paper, but
+                // thick paint is a store: the thinner paint or paper beside it barely
+                // washes it out. That holds for how much paint there is only: colours
+                // below still mix both ways by the amounts present, or a hard one-way
+                // edge forms wherever two colours differ slightly in body.
+                float thin = u_mpxSmearWet && carried.a < here.a ? k * 0.12 : k;
+                float alpha = mix(here.a, carried.a, thin);
+                float layerAlpha = mix(layer.a, layerSource.a, layerSource.a < layer.a ? thin : k);
                 if (alpha <= 0.0 && layer.a <= 0.0) discard;
                 // Each paint mixes in proportion to how much of it there is.
                 float incoming = k * carried.a;
@@ -10580,6 +10618,14 @@ function __mpxCoverageShader(source) {
         uniform float u_mpxSmearRate;
         uniform float u_mpxSmearKeep;
         uniform bool u_mpxSmearWet;
+        uniform bool u_mpxFlow;
+        float mpxHash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+        float mpxNoise(vec2 p) {
+            vec2 i = floor(p), f = fract(p);
+            f = f * f * (3.0 - 2.0 * f);
+            return mix(mix(mpxHash(i), mpxHash(i + vec2(1.0, 0.0)), f.x),
+                mix(mpxHash(i + vec2(0.0, 1.0)), mpxHash(i + vec2(1.0, 1.0)), f.x), f.y);
+        }
         ${__mpxCompositeGLSL}
         vec4 mpxView(vec2 uv) {
             vec4 layer = texture(u_canvasTexture, uv);
@@ -11134,7 +11180,7 @@ KMWebGLPainter.prototype.drawBrush = function (...args) {
         const at = name => gl.getUniformLocation(this.program, name);
         this._mpxViewLoc = { on: at('u_mpxView'), below: at('u_mpxBelow'), opacity: at('u_mpxOpacity'),
             smear: at('u_mpxSmear'), smearStep: at('u_mpxSmearStep'), smearRate: at('u_mpxSmearRate'),
-            smearKeep: at('u_mpxSmearKeep'), smearWet: at('u_mpxSmearWet') };
+            smearKeep: at('u_mpxSmearKeep'), smearWet: at('u_mpxSmearWet'), flow: at('u_mpxFlow') };
         if (!this._mpxViewLoc.on || !this._mpxViewLoc.smear || !this._mpxViewLoc.smearKeep || !this._mpxViewLoc.smearWet)
             throw new Error('Brush shader lacks the layer view');
         this._mpxViewProgram = this.program;
@@ -11144,6 +11190,7 @@ KMWebGLPainter.prototype.drawBrush = function (...args) {
     gl.uniform1i(loc.on, view ? 1 : 0);
     const smear = this._mpxSmear;
     gl.uniform1i(loc.smear, smear ? 1 : 0);
+    gl.uniform1i(loc.flow, smear?.flow ? 1 : 0);
     if (smear) {
         gl.uniform2f(loc.smearStep, smear.x, smear.y);
         gl.uniform1f(loc.smearRate, smear.rate);
@@ -11205,17 +11252,80 @@ function __mpxSmudgeAlongPath(paint, x1, y1, x2, y2, size, strength, brushCanvas
         for (let index = 1; index <= steps; index++) {
             if (wet) {
                 const turn = (paint._mpxSmearTurn = (paint._mpxSmearTurn || 0) + 1) * 2.399963;
-                paint._mpxSmear = { x: Math.cos(turn) * run, y: Math.sin(turn) * run, rate: wetRate, keep, wet };
+                paint._mpxSmear = { x: Math.cos(turn) * run, y: Math.sin(turn) * run, rate: wetRate, keep: 0.93, wet };
             } else paint._mpxSmear = { ...step, rate, keep, wet };
-            const dirty = paint.drawBrush(x1 + step.x * index, y1 + step.y * index, footprint,
+            const x = x1 + step.x * index, y = y1 + step.y * index;
+            const dirty = paint.drawBrush(x, y, footprint,
                 { r: 0, g: 0, b: 0 }, brushCanvas, true, { x: 0, y: 0 }, 0, false, 1.0, false, 0, 0, angle);
             if (dirty) rect = rect ? unionDirtyRect(rect, dirty) : dirty;
+            // Water soaks out past the tip, so the wet patch is wider than the brush.
+            if (wet) __mpxWetPaper(paint, x, y, footprint * 1.6, brushCanvas);
         }
     } finally {
         paint._mpxSmear = null;
     }
     return rect;
 }
+
+// A wet smudge wets the paper as the watercolor brush does, so the paint already
+// there bleeds through the wet area over the following frames (the painter's own
+// wet-paper passes). It adds no colour: _wetIsDrawing stays off, which is what
+// gates the brush-colour passes, and endStroke skips the colour deposit for smudge.
+function __mpxWetPaper(paint, x, y, size, brushCanvas) {
+    if (paint._mpxSmudgeStart) {
+        paint._mpxSmudgeStart = false;
+        paint.clearWetHeatmap();
+        paint.clearDepositHeatmap();
+        paint._wetHeatFrames = 0;
+        paint._wetHeatCap = undefined;
+        paint._wetPaperActive = true;
+        paint._wetIsDrawing = false;
+        // The bleed pass runs only while a wet colour is set; it never reads it.
+        paint._wetColor = paint._wetColor || { r: 0, g: 0, b: 0 };
+        paint._mpxWetSmudge = true;
+        paint.startHeatmapFadeOut();
+    }
+    if (paint._wetHeatCap === undefined) paint._wetHeatCap = paint._wetHeatCapBase ?? WET_HEAT_CAP_STEP;
+    paint.updateWetHeatmap(x, y, size, brushCanvas, true);
+}
+
+// The painter's per-frame bleed only evens out the watercolor brush's dots; what
+// spreads that brush's colour is the colour it keeps laying into the wet area. A
+// smudge lays none, so while its water dries the paint already there flows instead:
+// one pass over the canvas per frame through the smudge branch of the brush shader
+// (u_mpxFlow), which moves and KM-mixes paint wherever the wet map says it is wet.
+// The wet map itself, its spreading and drying, stay the painter's.
+const __mpxOriginalWetBleed = KMWebGLPainter.prototype._applyWetBleed;
+KMWebGLPainter.prototype._applyWetBleed = function () {
+    if (!this._mpxWetSmudge) return __mpxOriginalWetBleed.call(this);
+    if (!this.lastBrushCanvas) return;
+    const turn = (this._mpxSmearTurn = (this._mpxSmearTurn || 0) + 1) * 2.399963;
+    const reach = 6 * (this._wetSizeScale ?? 1);
+    const { width, height } = this.canvas;
+    this._mpxSmear = { x: Math.cos(turn) * reach, y: Math.sin(turn) * reach, rate: 0.6, keep: 0.9, wet: true, flow: true };
+    try {
+        this.drawBrush(width / 2, height / 2, 2 * Math.max(width, height), { r: 0, g: 0, b: 0 }, this.lastBrushCanvas, true);
+    } finally {
+        this._mpxSmear = null;
+    }
+};
+
+const __mpxOriginalSmudgeSnapshot = KMWebGLPainter.prototype.captureSmudgeSnapshot;
+KMWebGLPainter.prototype.captureSmudgeSnapshot = function () {
+    this._mpxSmudgeStart = true;
+    return __mpxOriginalSmudgeSnapshot.call(this);
+};
+// The watercolor brush clears the wet map when it starts a stroke but leaves the
+// deposit map to its own end-of-stroke pass; a wet smudge has no such pass, so
+// what it left is cleared here before the next stroke builds on it.
+const __mpxOriginalClearWet = KMWebGLPainter.prototype.clearWetHeatmap;
+KMWebGLPainter.prototype.clearWetHeatmap = function () {
+    __mpxOriginalClearWet.call(this);
+    if (this._mpxWetSmudge) {
+        this._mpxWetSmudge = false;
+        this.clearDepositHeatmap();
+    }
+};
 
 KMWebGLPainter.prototype.readPixelByte = function (x, y) {
     this.flushNow();

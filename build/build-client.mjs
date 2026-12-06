@@ -956,6 +956,12 @@ return {
 
 vendor = replaceOnce(vendor, 'gl.shaderSource(shader, source);', 'gl.shaderSource(shader, type === gl.FRAGMENT_SHADER ? __mpxMaskShader(__mpxCoverageShader(source)) : source);', 'paint mask and coverage shaders')
 vendor = replaceOnce(vendor, '        return program;', '        __mpxRegisterMask(gl, program);\n        return program;', 'paint mask uniforms')
+// A smudge with the watercolor tip wets the paper but lays no colour, so the
+// end-of-stroke pass that deposits the brush colour along the wet edge is the
+// brush's alone.
+vendor = replaceOnce(vendor, `        if (painter && currentBrush.type === 'watercolor') {
+            painter._wetIsDrawing = false;`, `        if (painter && currentBrush.type === 'watercolor' && currentStroke.type !== 'smudge') {
+            painter._wetIsDrawing = false;`, 'no colour deposit after a wet smudge')
 // The smudge tool drags paint along the path (__mpxSmudgeAlongPath) instead of
 // re-sampling around each dab, which could not carry paint off a stroke.
 const smudgeTarget = vendor.match(/function smudgeAlongPath\([\s\S]*?\nfunction smudgeAtPoint\([\s\S]*?\n\}\r?\n/)?.[0]?.replaceAll('\r\n', '\n')
