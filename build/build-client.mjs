@@ -956,6 +956,19 @@ return {
 
 vendor = replaceOnce(vendor, 'gl.shaderSource(shader, source);', 'gl.shaderSource(shader, type === gl.FRAGMENT_SHADER ? __mpxMaskShader(__mpxCoverageShader(source)) : source);', 'paint mask and coverage shaders')
 vendor = replaceOnce(vendor, '        return program;', '        __mpxRegisterMask(gl, program);\n        return program;', 'paint mask uniforms')
+// The smudge tool drags paint along the path (__mpxSmudgeAlongPath) instead of
+// re-sampling around each dab, which could not carry paint off a stroke.
+const smudgeTarget = vendor.match(/function smudgeAlongPath\([\s\S]*?\nfunction smudgeAtPoint\([\s\S]*?\n\}\r?\n/)?.[0]?.replaceAll('\r\n', '\n')
+if (!smudgeTarget) problems.push('missing patch target: smudge tool')
+else vendor = replaceOnce(vendor, smudgeTarget, `function smudgeAlongPath(x1, y1, x2, y2) {
+    if (!painter) return;
+    // Pressure is ignored, as before: a steady size and strength keep the drag even.
+    const brushCanvas = currentStrokeBrushCanvas
+        || brushManager.createBrushTexture(Math.max(2, Math.round(brushSize / 2) * 2), currentBrush);
+    return __mpxSmudgeAlongPath(painter, x1, y1, x2, y2, brushSize, smudgeStrength, brushCanvas,
+        currentBrush.type === 'watercolor');
+}
+`, 'smudge tool')
 const legacyRestore = /        const savedDataURL = paletteStorage\.load\(\);[\s\S]*?img\.src = savedDataURL;\s*}/
 const restoreTarget = vendor.match(legacyRestore)?.[0]?.replaceAll('\r\n', '\n')
 if (!restoreTarget) problems.push('missing patch target: initial layer restoration')

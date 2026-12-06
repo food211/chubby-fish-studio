@@ -302,6 +302,15 @@ try {
   assert.deepEqual(await raster(), [0, 0, 0, 0])
   await run(() => studio.api.undo())
   assert((await raster())[3] > 0)
+  // Smudging out of a stroke pushes its paint onto the empty layer beside it, in
+  // its own colour, and the push dies out rather than running to the end of the drag.
+  await addIndependent()
+  for (let index = 0; index < 3; index++) await brush('#3a7fa8', 100, [[500, 30], [500, 130]], { size: 50 })
+  assert.deepEqual(await raster(560, 80), [0, 0, 0, 0])
+  await brush('#000000', 80, [[470, 80], [620, 80]], { tool: 'smudge', size: 40 })
+  const smeared = await raster(560, 80)
+  assert(smeared[3] > 120 && smeared[2] > smeared[0] + 60, `smudge pushed ${smeared}`)
+  assert((await raster(600, 80))[3] <= 8, 'a push runs on instead of dying out')
 
   // A push layer over an opaque blue band. A weak yellow dab mostly drags the
   // blue around, as it would on one canvas; on a normal layer the dab lands on

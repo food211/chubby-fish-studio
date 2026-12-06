@@ -10127,74 +10127,13 @@ function drawBrush(x, y, color, prevX = x, prevY = y, pressure = 1.0) {
 /**
  * 涂抹工具：沿着路径涂抹
  */
-function smudgeAlongPath(x1, y1, x2, y2, pressure = 1.0) {
+function smudgeAlongPath(x1, y1, x2, y2) {
     if (!painter) return;
-
-    const distance = Math.sqrt(Math.pow(x2 - x1, 2) + Math.pow(y2 - y1, 2));
-    const smudgeBaseSpacing = currentBrush.type === 'dry'
-        ? brushSize * 0.15
-        : currentBrush.type === 'splatter'
-        ? brushSize * 0.3
-        : brushSize * 0.25;
-    const smudgeStep = Math.max(1, brushSize * 0.05, smudgeBaseSpacing * smudgeSpacingRatio);
-    const steps = Math.max(1, Math.floor(distance / smudgeStep));
-
-    let unionRect = null;
-    for (let i = 0; i <= steps; i++) {
-        const ratio = i / steps;
-        const x = x1 + (x2 - x1) * ratio;
-        const y = y1 + (y2 - y1) * ratio;
-        const r = smudgeAtPoint(x, y, x2 - x1, y2 - y1, pressure);
-        if (r) {
-            unionRect = unionRect ? unionDirtyRect(unionRect, r) : r;
-        }
-    }
-}
-
-/**
- * 在指定点执行涂抹：复用笔刷 smear 逻辑，把移动方向后方的颜色带到当前位置。
- * density=0（baseMixStrength=0）→ 纯 smear，不混入新颜料，不会反复混浊。
- *
- * 涂抹工具不响应压感（size/strength 固定按用户滑条设置），避免 Pencil 压力抖动导致
- * 画笔粗细/力度忽大忽小，影响涂抹连贯性。
- */
-function smudgeAtPoint(x, y, dx, dy, pressure = 1.0) {
-    if (!painter) return;
-
-    const len = Math.sqrt(dx * dx + dy * dy);
-    const dirX = len > 0 ? dx / len : 0;
-    const dirY = len > 0 ? dy / len : 0;
-
-    // 涂抹屏蔽压感：size/strength 固定使用用户设置值
-    const sizeScale = 1.0;
-    const strengthScale = 1.0;
-    const effectiveSize = brushSize * sizeScale;
-    const effectiveStrength = smudgeStrength * strengthScale;
-
-    // smudgeCanvas 用的 size 量化到 2px 网格（防连续压力值导致 cache key 每帧不同）
-    const canvasSize = Math.max(2, Math.round(effectiveSize / 2) * 2);
+    // Pressure is ignored, as before: a steady size and strength keep the drag even.
     const brushCanvas = currentStrokeBrushCanvas
-        || brushManager.createBrushTexture(canvasSize, currentBrush);
-
-    const smearLen = effectiveSize * 0.5 * (effectiveStrength / 100) * 0.3;
-
-    // smudgeMix：后方颜色参与物理混色的比例，低强度保留更多当前位置颜色感
-    // 映射到原始 smudgeStrength 30~60 对应的区间 0.32~0.44
-    const smudgeMix = 0.32 + (effectiveStrength / 100) * 0.12;
-
-    const prevStrength = painter.getMixStrength();
-    painter.setMixStrength(0); // density=0 → 纯 smear 分支
-    const result = painter.drawBrush(
-        x, y, effectiveSize * 2,
-        { r: 0, g: 0, b: 0 },
-        brushCanvas,
-        true,
-        { x: dirX, y: dirY }, smearLen,
-        false,  // disableSmear=false，走 smear 路径
-        1.0, true, effectiveSize, 0, 0, smudgeMix
-    );
-    painter.setMixStrength(prevStrength);
-    return result;
+        || brushManager.createBrushTexture(Math.max(2, Math.round(brushSize / 2) * 2), currentBrush);
+    return __mpxSmudgeAlongPath(painter, x1, y1, x2, y2, brushSize, smudgeStrength, brushCanvas,
+        currentBrush.type === 'watercolor');
 }
 
 // ============ Instructions 折叠 ============
@@ -10578,14 +10517,69 @@ function __mpxCoverageShader(source) {
         const canvasRead = 'vec4 canvasColor = mpxView(canvasUV);';
         if (!patched.includes(canvasRead) || !patched.includes('mpxBake(') || !patched.includes('vec4 sampleSmudgeColor('))
             throw new Error('Brush shader no longer matches the layer view patch');
+        const brushCoverage = 'float aBrush = radialFalloff * brushAlpha;';
+        if (!patched.includes(brushCoverage)) throw new Error('Brush shader no longer matches the smudge patch');
         return patched
             .replace(canvasRead, canvasRead + '\n            vec4 mpxLayer = texture(u_canvasTexture, canvasUV);')
+            .replace(brushCoverage, brushCoverage + `
+            if (u_mpxSmear) {
+                // Smudge drags paint: each dab takes the paint one step behind it and
+                // mixes it into what lies under the brush. Paint and coverage travel
+                // together, so dragging out of a stroke carries the stroke along and
+                // dragging bare paper in thins it.
+                vec2 sourceUV = (v_canvasCoord - u_mpxSmearStep) / u_resolution;
+                sourceUV.y = 1.0 - sourceUV.y;
+                bool inside = sourceUV == clamp(sourceUV, 0.0, 1.0);
+                vec4 here = mpxView(canvasUV);
+                vec4 carried = inside ? mpxView(sourceUV) : here;
+                // Paint pushed into thinner paint or bare paper spreads thin as it goes,
+                // so a push fades out instead of running on. Within paint as thick as
+                // itself nothing is lost, and paper dragged in thins as before.
+                if (carried.a > here.a) carried.a = here.a + (carried.a - here.a) * u_mpxSmearKeep;
+                vec4 layer = texture(u_canvasTexture, canvasUV);
+                vec4 layerSource = inside ? texture(u_canvasTexture, sourceUV) : layer;
+                // A clean brush pushes with its whole face, easing off only near the rim;
+                // the tip texture decides where bristles touch.
+                float face = 1.0 - smoothstep(0.6, 1.0, distToCenter / max(u_brushRadius, 0.0001));
+                // A wet tip has no dry bristles to streak with.
+                float touch = u_mpxSmearWet ? 1.0 : brushAlpha;
+                float k = clamp(touch * face * u_mpxSmearRate, 0.0, 1.0);
+                float alpha = mix(here.a, carried.a, k);
+                float layerAlpha = mix(layer.a, layerSource.a, k);
+                if (alpha <= 0.0 && layer.a <= 0.0) discard;
+                // Each paint mixes in proportion to how much of it there is.
+                float incoming = k * carried.a;
+                float share = incoming / max(incoming + (1.0 - k) * here.a, 0.0001);
+                // KM through the LUT does not return a colour mixed with itself exactly;
+                // a drag runs a hundred dabs over the same pixels, so near-equal colours
+                // mix plainly and only distinct ones go through KM.
+                vec3 rgb = mix(here.rgb, carried.rgb, share);
+                float distinct = smoothstep(0.02, 0.08, distance(here.rgb, carried.rgb));
+                if (distinct > 0.0 && share > 0.0001 && share < 0.9999)
+                    rgb = mix(rgb, km_mix(here.rgb, carried.rgb, share), distinct);
+                if (u_mpxView) {
+                    // Paint dragged off the layers below lands on this layer: it takes
+                    // the coverage that, over below, gives the coverage shown, so the
+                    // dragged paint keeps its own colour rather than a thinner, darker one.
+                    float opacity = max(u_mpxOpacity, 0.0001);
+                    vec4 below = texture(u_mpxBelow, canvasUV);
+                    float needed = clamp((alpha - below.a) / max(1.0 - below.a, 0.0001), 0.0, 1.0);
+                    vec4 baked = mpxBake(below, rgb, alpha, max(layerAlpha * opacity, needed));
+                    outColor = vec4(baked.rgb, min(baked.a / opacity, 1.0));
+                } else outColor = vec4(rgb, alpha);
+                return;
+            }`)
             // Smudge sampling reads the view and precedes km_mix, hence the prototype.
             .replace('vec4 sampleSmudgeColor(', `
         vec3 km_mix(vec3 c1, vec3 c2, float t);
         uniform sampler2D u_mpxBelow;
         uniform bool u_mpxView;
         uniform float u_mpxOpacity;
+        uniform bool u_mpxSmear;
+        uniform vec2 u_mpxSmearStep;
+        uniform float u_mpxSmearRate;
+        uniform float u_mpxSmearKeep;
+        uniform bool u_mpxSmearWet;
         ${__mpxCompositeGLSL}
         vec4 mpxView(vec2 uv) {
             vec4 layer = texture(u_canvasTexture, uv);
@@ -11138,13 +11132,24 @@ KMWebGLPainter.prototype.drawBrush = function (...args) {
     const view = __mpxBrushView(this);
     if (this._mpxViewProgram !== this.program) {
         const at = name => gl.getUniformLocation(this.program, name);
-        this._mpxViewLoc = { on: at('u_mpxView'), below: at('u_mpxBelow'), opacity: at('u_mpxOpacity') };
-        if (!this._mpxViewLoc.on) throw new Error('Brush shader lacks the layer view');
+        this._mpxViewLoc = { on: at('u_mpxView'), below: at('u_mpxBelow'), opacity: at('u_mpxOpacity'),
+            smear: at('u_mpxSmear'), smearStep: at('u_mpxSmearStep'), smearRate: at('u_mpxSmearRate'),
+            smearKeep: at('u_mpxSmearKeep'), smearWet: at('u_mpxSmearWet') };
+        if (!this._mpxViewLoc.on || !this._mpxViewLoc.smear || !this._mpxViewLoc.smearKeep || !this._mpxViewLoc.smearWet)
+            throw new Error('Brush shader lacks the layer view');
         this._mpxViewProgram = this.program;
     }
     const loc = this._mpxViewLoc;
     gl.useProgram(this.program);
     gl.uniform1i(loc.on, view ? 1 : 0);
+    const smear = this._mpxSmear;
+    gl.uniform1i(loc.smear, smear ? 1 : 0);
+    if (smear) {
+        gl.uniform2f(loc.smearStep, smear.x, smear.y);
+        gl.uniform1f(loc.smearRate, smear.rate);
+        gl.uniform1f(loc.smearKeep, smear.keep);
+        gl.uniform1i(loc.smearWet, smear.wet ? 1 : 0);
+    }
     if (!view) return __mpxOriginalDrawBrush.apply(this, args);
     gl.uniform1i(loc.below, __mpxViewUnit);
     gl.uniform1f(loc.opacity, view.opacity);
@@ -11163,6 +11168,54 @@ KMWebGLPainter.prototype.drawBrush = function (...args) {
         gl.uniform1i(loc.on, 0);
     }
 };
+
+// The smudge tool. Dabs sit a few pixels apart; each takes a share `rate` of the
+// paint one step back into the paint under it (the brush shader's u_mpxSmear
+// branch). A pixel sees footprint/step dabs while the brush passes, so one pass
+// moves its paint about footprint × rate along, mixing it into what it meets on the
+// way: rate is how far a pass pushes, as a share of the brush, whatever the spacing.
+// Paint pushed onto thinner paint or bare paper also thins out over about `spread`,
+// so every push dies out. Strength 0..100 lengthens both.
+// The brush tip turns with the drag, so a textured tip keeps each bristle on its
+// own line and leaves streaks; a round tip smears evenly. A wet (watercolor) tip
+// neither streaks nor pushes: its dabs each pull a short way from a different
+// side, turning by the golden angle, so over a pass the colour under the brush
+// runs out softly in all directions and mixes as it meets, as wet paint does.
+function __mpxSmudgeAlongPath(paint, x1, y1, x2, y2, size, strength, brushCanvas, wet = false) {
+    if (!(paint instanceof KMWebGLPainter)) throw new Error('Smudge needs the KM painter');
+    const dx = x2 - x1, dy = y2 - y1;
+    const distance = Math.hypot(dx, dy);
+    if (!distance) return null;
+    const footprint = size * 2;
+    const spacing = Math.max(1, footprint * (wet ? 0.02 : 0.04));
+    const steps = Math.ceil(distance / spacing);
+    const step = { x: dx / steps, y: dy / steps };
+    const travel = Math.hypot(step.x, step.y);
+    const amount = Math.min(Math.max(strength, 0), 100) / 100;
+    const rate = 0.15 + 0.65 * amount;
+    const spread = footprint * (0.2 + 0.6 * amount) * (wet ? 1.5 : 1);
+    const keep = Math.exp(-travel / spread);
+    const angle = Math.atan2(dy, dx);
+    // Running in place covers no ground, so unlike a push it must count each dab
+    // for the distance it stands for to come out the same however finely stepped.
+    const run = footprint * 0.07;
+    const wetRate = 1 - Math.pow(1 - rate, travel / (footprint * 0.04));
+    let rect = null;
+    try {
+        for (let index = 1; index <= steps; index++) {
+            if (wet) {
+                const turn = (paint._mpxSmearTurn = (paint._mpxSmearTurn || 0) + 1) * 2.399963;
+                paint._mpxSmear = { x: Math.cos(turn) * run, y: Math.sin(turn) * run, rate: wetRate, keep, wet };
+            } else paint._mpxSmear = { ...step, rate, keep, wet };
+            const dirty = paint.drawBrush(x1 + step.x * index, y1 + step.y * index, footprint,
+                { r: 0, g: 0, b: 0 }, brushCanvas, true, { x: 0, y: 0 }, 0, false, 1.0, false, 0, 0, angle);
+            if (dirty) rect = rect ? unionDirtyRect(rect, dirty) : dirty;
+        }
+    } finally {
+        paint._mpxSmear = null;
+    }
+    return rect;
+}
 
 KMWebGLPainter.prototype.readPixelByte = function (x, y) {
     this.flushNow();
