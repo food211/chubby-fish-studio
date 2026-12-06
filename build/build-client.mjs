@@ -1200,6 +1200,7 @@ const OVERRIDES = `
     font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
 .mpx-modal-card h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.mpx-version { margin-left: 8px; font-size: 11px; font-weight: 400; color: var(--muted, #9aa0a6); }
 .mpx-modal-card:focus { outline: none; }
 .mpx-section {
     margin: 2px 0 0;
@@ -1535,6 +1536,7 @@ let out = runtime
   .replace('__MPX_LUT__', JSON.stringify(lut))
   .replace('__MPX_SAVE_ICON__', JSON.stringify(dataUri('icons/save.svg')))
   .replace('__MPX_PLUGIN_ICON__', JSON.stringify(pluginIcon))
+  .replace('__MPX_VERSION__', JSON.stringify(JSON.parse(readFileSync(join(PKG_ROOT, 'package.json'), 'utf8')).version))
   .replace('__MPX_VENDOR__', vendor)
   // The vendored i18n table still carries the upstream brand string.
   .replaceAll('🎨 Mixbox Palette', '🐟 肥鱼画室')

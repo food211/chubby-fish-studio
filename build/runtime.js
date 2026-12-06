@@ -1020,7 +1020,7 @@ __MPX_VENDOR__
       modal.hidden = true;
       modal.innerHTML = [
         '<div class="mpx-modal-card" role="dialog" aria-modal="true" aria-labelledby="mpx-settings-title" tabindex="-1">',
-        `<h3 id="mpx-settings-title">${t('Settings')}</h3>`,
+        `<h3 id="mpx-settings-title">${t('Settings')}<span class="mpx-version">v${__MPX_VERSION__}</span></h3>`,
         `<p class="mpx-section">${t('Canvas resolution')}</p>`,
         '<div class="mpx-modal-row">',
         '<div class="custom-range-wrap">',
