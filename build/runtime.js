@@ -1187,7 +1187,7 @@ __MPX_VENDOR__
       let draftMode = controller.settings.mode;
 
       // Four sizes spread over what this panel allows; any other width goes in the box.
-      const PRESET_NAMES = ['Standard', 'Sharp', 'High', 'Max'];
+      const PRESET_NAMES = [t('Standard'), t('Sharp'), t('High'), t('Max')];
       const presets = PRESET_NAMES.map((_name, index) => {
         if (index === PRESET_NAMES.length - 1) return maxPixels;
         return Math.round((minPixels + (maxPixels - minPixels) * index / (PRESET_NAMES.length - 1)) / 10) * 10;
@@ -1195,7 +1195,7 @@ __MPX_VENDOR__
       const presetButtons = presets.map((pixels, index) => {
         const presetButton = window.document.createElement('button');
         presetButton.type = 'button';
-        presetButton.textContent = t(PRESET_NAMES[index]);
+        presetButton.textContent = PRESET_NAMES[index];
         presetButton.title = pixels + ' px';
         presetButton.addEventListener('click', () => {
           number.value = String(pixels);
