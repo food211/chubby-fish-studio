@@ -18,17 +18,23 @@
       tools.insertBefore(colors, panel);
       let dragged = null;
       let renaming = null;
+      const EYE = 'width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"';
+      const EYE_OPEN = `<svg ${EYE}><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg>`;
+      const EYE_SHUT = `<svg ${EYE}><path d="M2 6.5s2.2 3 6 3 6-3 6-3M4 8.6 3 10.2M8 9.5v1.8M12 8.6l1 1.6"/></svg>`;
 
       // Every mode the runtime accepts needs a name here; a missing one is a bug.
+      // The menu offers only blend modes: its "Normal" is the push layer (KM pigment that the
+      // brush can push into the layers below). The other pigment modes (km, plain RGB normal)
+      // stay in the runtime but are listed only for a layer that already uses one.
       function mixModes(word) {
         const names = {
-          push: [word('KM + push', 'KM+推颜料'), 'KM+推',
+          push: [word('Normal', '正常'), '',
             word('The brush mixes and smears the visible layers below as if on one canvas; this layer keeps the result',
               '画笔把下方可见图层当作同一张画布来混色、推色，结果存在本层')],
-          km: [word('KM', 'KM模式'), 'KM',
+          km: [word('KM pigment (legacy)', 'KM颜料叠加（旧）'), '',
             word('Painted on its own; its pigment mixes with the layers below when shown',
               '单独绘画；显示时颜料与下方图层按 KM 混色')],
-          normal: [word('Normal', '正常'), 'RGB'],
+          normal: [word('RGB normal (legacy)', 'RGB正常（旧）'), ''],
           darken: [word('Darken', '变暗')],
           multiply: [word('Multiply', '正片叠底')],
           'color-burn': [word('Color Burn', '颜色加深')],
@@ -49,13 +55,15 @@
         const modes = api.layerMixModes();
         const missing = modes.filter(mode => !names[mode]);
         if (missing.length) throw new Error('Layer panel lacks names for mix modes: ' + missing.join(', '));
-        const rgbTitle = word('Painted on its own; combined with the layers below in RGB, paper included',
-          '单独绘画；显示时与下方图层（含纸面）按 RGB 混合');
+        const rgbTitle = word('Strokes mix as pigment within this layer; the layer is blended onto the layers below (paper included)',
+          '本层内的笔触照常按颜料混色；整层再按这个模式叠到下方图层（含纸面）上');
+        const legacy = ['km', 'normal'];
+        if (!modes.includes('push')) throw new Error('Layer runtime lacks the push mode the panel treats as Normal');
         return {
-          pigment: ['push', 'km'].filter(mode => modes.includes(mode)),
-          rgb: Object.keys(names).filter(mode => !['push', 'km'].includes(mode) && modes.includes(mode)),
+          offered: Object.keys(names).filter(mode => !legacy.includes(mode) && modes.includes(mode)),
+          legacy,
           label: mode => names[mode][0],
-          badge: mode => names[mode][1] || names[mode][0],
+          badge: mode => names[mode][1] ?? names[mode][0],
           title: mode => names[mode][2] || rgbTitle,
         };
       }
@@ -170,12 +178,17 @@
             dragged = null;
           });
 
-          const visibility = doc.createElement('input');
-          visibility.type = 'checkbox';
-          visibility.checked = layer.visible;
+          // An eye toggle, as in Photoshop and Procreate; a checkbox read as "select this layer".
+          const visibility = doc.createElement('button');
+          visibility.type = 'button';
+          visibility.className = 'cfs-layer-eye';
+          visibility.innerHTML = layer.visible ? EYE_OPEN : EYE_SHUT;
           visibility.dataset.layerControl = 'visible-' + id;
+          visibility.setAttribute('aria-pressed', String(layer.visible));
           visibility.setAttribute('aria-label', word('Show ' + layer.name, '显示' + layer.name));
-          visibility.addEventListener('change', () => edit('visible', id));
+          visibility.title = layer.visible ? word('Hide layer', '隐藏图层') : word('Show layer', '显示图层');
+          visibility.addEventListener('click', () => edit('visible', id));
+          row.dataset.hidden = String(!layer.visible);
           if (naming) {
             const field = doc.createElement('div');
             field.className = 'cfs-layer-select';
@@ -208,17 +221,14 @@
         const mix = doc.createElement('select');
         mix.dataset.layerControl = 'mix';
         mix.setAttribute('aria-label', word('Layer mixing mode', '图层混合模式'));
-        for (const [groupLabel, list] of [[word('Pigment', '颜料'), modes.pigment], [word('RGB', 'RGB模式'), modes.rgb]]) {
-          const group = doc.createElement('optgroup');
-          group.label = groupLabel;
-          for (const mode of list) {
-            const option = doc.createElement('option');
-            option.value = mode;
-            option.textContent = modes.label(mode);
-            option.title = modes.title(mode);
-            group.appendChild(option);
-          }
-          mix.appendChild(group);
+        // A layer on a hidden legacy mode (old file, agent call) still shows it instead of a wrong pick.
+        const offered = modes.legacy.includes(layer.mix) ? [layer.mix, ...modes.offered] : modes.offered;
+        for (const mode of offered) {
+          const option = doc.createElement('option');
+          option.value = mode;
+          option.textContent = modes.label(mode);
+          option.title = modes.title(mode);
+          mix.appendChild(option);
         }
         mix.value = layer.mix;
         mix.title = modes.title(layer.mix);

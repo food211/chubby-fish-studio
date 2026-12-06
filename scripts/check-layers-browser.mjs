@@ -145,7 +145,12 @@ try {
   assert.notEqual(bottom, top)
   // New layers push pigment by default; this part paints the layer on its own.
   assert.equal(await ui('mix').inputValue(), 'push')
-  await ui('mix').selectOption('normal')
+  // The menu offers only blend modes; Normal is the push layer and the legacy modes stay hidden.
+  const offered = await ui('mix').locator('option').evaluateAll(options => options.map(option => option.value))
+  assert.equal(offered[0], 'push')
+  assert(!offered.includes('normal') && !offered.includes('km') && offered.includes('multiply'), String(offered))
+  await edit('mix', top, 'normal')
+  assert.equal(await ui('mix').inputValue(), 'normal')
   assert.deepEqual(await raster(), [0, 0, 0, 0])
   assert((await brush('#ffdc15', 45, [[170, 160]])).ok)
   const first = await raster()
@@ -157,7 +162,7 @@ try {
   for (let index = 0; index < 3; index++) await brush('#ffdc15', 70, [[170, 160]])
   const yellow = await raster()
   const normal = await sample()
-  await ui('mix').selectOption('km')
+  await edit('mix', top, 'km')
   const km = await sample()
   // 90% yellow coverage over blue: KM leaves a green cast that plain "over" does not.
   const greenOverRed = ([r, g]) => g - r
@@ -174,11 +179,12 @@ try {
   })
   assert.deepEqual(exported, [...km, 255])
 
-  await ui('visible-' + bottom).uncheck()
+  await ui('visible-' + bottom).click()
+  assert.equal(await ui('visible-' + bottom).getAttribute('aria-pressed'), 'false')
   const onWhite = await sample()
   const expectedWhite = yellow.slice(0, 3).map(x => Math.round(x * yellow[3] / 255 + 255 - yellow[3]))
   assert(onWhite.every((x, i) => Math.abs(x - expectedWhite[i]) <= 1))
-  await ui('visible-' + bottom).check()
+  await ui('visible-' + bottom).click()
   await ui('select-' + bottom).click()
   const blueRaster = await raster()
   assert.deepEqual(blueRaster, [...blue, 255])
@@ -280,7 +286,7 @@ try {
   // These layers paint on their own, without reading the layers below.
   const addIndependent = async () => {
     await ui('add').click()
-    await ui('mix').selectOption('normal')
+    await edit('mix', (await state()).active, 'normal')
   }
   await addIndependent()
   assert((await brush('#d03461', 40, [[170, 160], [205, 160]], { brushType: 'watercolor', wetness: 70 })).ok)
@@ -310,7 +316,7 @@ try {
     return page.evaluate(x => studio.api.sample([[x, 400]])[0].rgb, x)
   }
   const pushed = await dab(250)
-  await ui('mix').selectOption('normal')
+  await edit('mix', (await state()).active, 'normal')
   const layered = await state()
   assert.equal(layered.items.find(layer => layer.id === layered.active).mix, 'normal')
   const plain = await dab(450)
@@ -335,7 +341,7 @@ try {
   await edit('visible', legacyLayer)
   assert.deepEqual(await shownAt(350, 520), [255, 255, 255])
   await edit('visible', legacyLayer)
-  await ui('mix').selectOption('normal')
+  await ui('mix').selectOption('push')
   assert.deepEqual(await shownAt(350, 400), swatch.slice(0, 3))
   assert(await page.evaluate(() => {
     try { studio.api.layerEdit('mix', studio.api.state().layers.active, 'vivid'); return false } catch { return true }
