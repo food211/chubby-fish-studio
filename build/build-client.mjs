@@ -1522,11 +1522,7 @@ const OVERRIDES = `
     color: #10151c;
     font-weight: 600;
 }
-.mpx-modal-row { display: flex; align-items: center; gap: 12px; }
-/* The slider reuses the app's own .custom-range track and thumb; the input only
-   carries the value and the keyboard behaviour. */
-.mpx-range-input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; }
-.mpx-modal-row .custom-range-wrap { flex: 1 1 auto; min-width: 0; }
+.mpx-value { white-space: nowrap; }
 .mpx-hint { margin: 0 2px; font-size: 11px; line-height: 1.5; color: var(--muted, #a5aab0); }
 .mpx-actions {
     display: flex;

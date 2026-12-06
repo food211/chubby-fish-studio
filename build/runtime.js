@@ -1028,14 +1028,10 @@ __MPX_VENDOR__
 
         `<p class="mpx-section">${t('Canvas resolution')}</p>`,
         '<div class="mpx-box">',
-        '<div class="mpx-modal-row">',
-        '<div class="custom-range-wrap">',
-        '<input type="range" data-mpx-range aria-label="canvas width in pixels" class="mpx-range-input">',
-        '<div class="custom-range" data-mpx-range-track></div>',
-        '</div>',
-        '<input type="number" data-mpx-number aria-label="canvas width in pixels">',
-        '</div>',
-        `<div class="mpx-field"><label>${t('Canvas')}</label><span class="mpx-value"><b data-mpx-px></b> px</span></div>`,
+        '<div class="mpx-seg" role="group" data-mpx-presets></div>',
+        `<div class="mpx-field"><label>${t('Canvas')}</label>`
+          + '<input type="number" data-mpx-number aria-label="canvas width in pixels">'
+          + '<span class="mpx-value">× <b data-mpx-px></b> px</span></div>',
         '</div>',
         `<p class="mpx-hint">${t('Resizing resamples the painting and resets the undo history.')}</p>`,
 
@@ -1092,7 +1088,7 @@ __MPX_VENDOR__
 
       const label = button.querySelector('[data-mpx-label]');
       const modeLabel = pill.querySelector('[data-mpx-mode-label]');
-      const range = modal.querySelector('[data-mpx-range]');
+      const presetBox = modal.querySelector('[data-mpx-presets]');
       const number = modal.querySelector('[data-mpx-number]');
       const pixelsOut = modal.querySelector('[data-mpx-px]');
       const modeButtons = [...modal.querySelectorAll('[data-mpx-mode]')];
@@ -1176,60 +1172,33 @@ __MPX_VENDOR__
       const cancelBtn = modal.querySelector('[data-mpx-cancel]');
 
       // The dialog speaks in canvas pixels; the app resizes through a logical container
-      // width. Both bounds come from the app's own range, so the slider never leaves it.
+      // width. Both bounds come from the app's own range, so neither the presets nor the box leave it.
       const bounds = api.bounds();
       const minPixels = api.targetPixels(bounds.min).width;
       const maxPixels = api.targetPixels(bounds.max).width;
-      range.min = String(minPixels);
-      range.max = String(maxPixels);
-      range.step = '10';
       number.min = String(minPixels);
       number.max = String(maxPixels);
       number.step = '10';
 
       let draftMode = controller.settings.mode;
 
-      // The track is the app's own `.custom-range` visual (accent fill + thumb); the
-      // real input stays, transparent, so keyboard and accessibility still work.
-      const track = modal.querySelector('[data-mpx-range-track]');
-
-      function syncThumb() {
-        const min = Number(range.min) || 0;
-        const max = Number(range.max) || 0;
-        const value = Number(range.value) || min;
-        const ratio = max === min ? 0 : (value - min) / (max - min);
-        try { track.style.setProperty('--thumb-pos', (ratio * 100) + '%') } catch (_error) {}
-      }
-
-      function setFromClientX(clientX) {
-        const rect = track.getBoundingClientRect();
-        if (!rect.width) return;
-        const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-        const min = Number(range.min) || 0;
-        const max = Number(range.max) || 0;
-        const value = clampPixels(Math.round(min + ratio * (max - min)));
-        if (String(value) === range.value) return;
-        range.value = String(value);
-        number.value = String(value);
-        refreshDraft();
-      }
-
-      let dragging = false;
-      track.addEventListener('pointerdown', (event) => {
-        dragging = true;
-        track.classList.add('dragging');
-        try { track.setPointerCapture(event.pointerId) } catch (_error) {}
-        setFromClientX(event.clientX);
+      // Four sizes spread over what this panel allows; any other width goes in the box.
+      const PRESET_COUNT = 4;
+      const presets = Array.from({ length: PRESET_COUNT }, (_unused, index) => {
+        if (index === PRESET_COUNT - 1) return maxPixels;
+        return Math.round((minPixels + (maxPixels - minPixels) * index / (PRESET_COUNT - 1)) / 10) * 10;
       });
-      track.addEventListener('pointermove', (event) => {
-        if (dragging) setFromClientX(event.clientX);
+      const presetButtons = presets.map((pixels) => {
+        const presetButton = window.document.createElement('button');
+        presetButton.type = 'button';
+        presetButton.textContent = String(pixels);
+        presetButton.addEventListener('click', () => {
+          number.value = String(pixels);
+          refreshDraft();
+        });
+        presetBox.appendChild(presetButton);
+        return presetButton;
       });
-      const endDrag = () => {
-        dragging = false;
-        track.classList.remove('dragging');
-      };
-      track.addEventListener('pointerup', endDrag);
-      track.addEventListener('pointercancel', endDrag);
 
       const clampPixels = (value) => {
         const parsed = Number(value);
@@ -1266,9 +1235,10 @@ __MPX_VENDOR__
       function refreshDraft() {
         const pixels = clampPixels(number.value);
         const size = api.targetPixels(api.widthFromPixels(pixels));
-        range.value = String(pixels);
-        pixelsOut.textContent = size.width + '×' + size.height;
-        syncThumb();
+        pixelsOut.textContent = String(size.height);
+        presetButtons.forEach((presetButton, index) => {
+          presetButton.setAttribute('aria-pressed', String(presets[index] === pixels));
+        });
       }
 
       function applyMode(mode, persist) {
@@ -1287,7 +1257,6 @@ __MPX_VENDOR__
       function open() {
         const settings = controller.settings;
         number.value = String(clampPixels(api.state().canvas.width));
-        range.value = number.value;
         strokesInput.value = String(settings.minStrokes);
         changeInput.value = String(settings.minPixelChange);
         cooldownInput.value = String(settings.cooldownSec);
@@ -1356,10 +1325,6 @@ __MPX_VENDOR__
           : t('Manual mode: the agent looks only when you ask.'));
       });
 
-      range.addEventListener('input', () => {
-        number.value = range.value;
-        refreshDraft();
-      });
       number.addEventListener('input', refreshDraft);
       number.addEventListener('blur', () => {
         number.value = String(clampPixels(number.value));
