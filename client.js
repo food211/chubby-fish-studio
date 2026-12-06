@@ -11175,6 +11175,9 @@ const __mpxViewUnit = 9;
 const __mpxOriginalDrawBrush = KMWebGLPainter.prototype.drawBrush;
 KMWebGLPainter.prototype.drawBrush = function (...args) {
     const gl = this.gl;
+    // args[15] marks the watercolor brush, args[10] its own smudge pass. This runs a
+    // pass of its own, so it comes before any brush-program state is set below.
+    if (args[15] && !args[10]) __mpxWashTurn(this, args[0], args[1], args[2]);
     const view = __mpxBrushView(this);
     if (this._mpxViewProgram !== this.program) {
         const at = name => gl.getUniformLocation(this.program, name);
@@ -11310,6 +11313,27 @@ KMWebGLPainter.prototype._applyWetBleed = function () {
     }
 };
 
+// The watercolor brush lays less paint where its own stroke has wetted the paper,
+// which keeps one pass even. But at that reduced share KM lets a dark colour over a
+// light one advance by under a percent a dab, so scrubbing a dark wash back and
+// forth stalled while lifting the pen (which dries the map) did not. A stroke that
+// doubles back is a new pass over the paper: drying the wet map at the turn lets it
+// lay paint as a fresh stroke would. Painting on in one direction is untouched.
+function __mpxWashTurn(paint, x, y, size) {
+    const wash = paint._mpxWash;
+    if (!wash) { paint._mpxWash = { x, y, hx: 0, hy: 0, run: 0, back: 0 }; return; }
+    const dx = x - wash.x, dy = y - wash.y, moved = Math.hypot(dx, dy);
+    if (!moved) return;
+    wash.x = x; wash.y = y;
+    if (!wash.hx && !wash.hy) { wash.hx = dx / moved; wash.hy = dy / moved; wash.run = moved; return; }
+    if ((dx * wash.hx + dy * wash.hy) / moved > -0.5) { wash.run += moved; wash.back = 0; return; }
+    // Hand tremor reverses for a pixel or two; a turn has gone somewhere and keeps going.
+    wash.back += moved;
+    if (wash.run < size * 0.5 || wash.back < size * 0.2) return;
+    paint._decayWetHeatmap((paint._wetHeatCap ?? WET_HEAT_CAP_STEP) * 0.8);
+    Object.assign(wash, { hx: dx / moved, hy: dy / moved, run: wash.back, back: 0 });
+}
+
 const __mpxOriginalSmudgeSnapshot = KMWebGLPainter.prototype.captureSmudgeSnapshot;
 KMWebGLPainter.prototype.captureSmudgeSnapshot = function () {
     this._mpxSmudgeStart = true;
@@ -11321,6 +11345,7 @@ KMWebGLPainter.prototype.captureSmudgeSnapshot = function () {
 const __mpxOriginalClearWet = KMWebGLPainter.prototype.clearWetHeatmap;
 KMWebGLPainter.prototype.clearWetHeatmap = function () {
     __mpxOriginalClearWet.call(this);
+    this._mpxWash = null;
     if (this._mpxWetSmudge) {
         this._mpxWetSmudge = false;
         this.clearDepositHeatmap();
