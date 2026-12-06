@@ -40,6 +40,7 @@ window.__ModuleLoader__.load({
       "Send": "发送",
       "Settings": "设置",
       "Canvas resolution": "画布分辨率",
+      "A higher resolution costs more tokens every time the agent looks at the painting.": "分辨率越高，模型每次看画消耗的 token 越多。",
       "Standard": "标准",
       "Sharp": "清晰",
       "High": "高清",
@@ -1030,7 +1031,11 @@ __MPX_VENDOR__
         '</header>',
         '<div class="mpx-modal-body">',
 
-        `<p class="mpx-section">${t('Canvas resolution')}</p>`,
+        `<p class="mpx-section">${t('Canvas resolution')}`
+          + `<span class="mpx-warn" tabindex="0" role="img" aria-label="${t('A higher resolution costs more tokens every time the agent looks at the painting.')}">`
+          + '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8 15 14H1z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>'
+          + '<path d="M8 6.4v3.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="8" cy="12" r=".8" fill="currentColor"/></svg>'
+          + `<span class="mpx-tip">${t('A higher resolution costs more tokens every time the agent looks at the painting.')}</span></span></p>`,
         '<div class="mpx-box">',
         '<div class="mpx-seg" role="group" data-mpx-presets></div>',
         `<div class="mpx-field"><label>${t('Canvas')}</label>`

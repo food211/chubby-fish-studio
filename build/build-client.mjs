@@ -1226,6 +1226,44 @@ const OVERRIDES = `
     letter-spacing: 0.04em;
     color: var(--muted, #a5aab0);
 }
+/* A caution mark beside a heading; its note shows on hover or keyboard focus. */
+.mpx-warn {
+    position: relative;
+    display: inline-flex;
+    width: 14px;
+    height: 14px;
+    margin-left: 6px;
+    vertical-align: -2px;
+    color: #e5a53a;
+    cursor: help;
+    border-radius: 3px;
+}
+.mpx-warn:focus-visible { outline: 2px solid var(--accent, #579ce0); outline-offset: 2px; }
+.mpx-warn svg { width: 100%; height: 100%; }
+.mpx-tip {
+    position: absolute;
+    left: -8px;
+    top: calc(100% + 6px);
+    z-index: 2;
+    width: max-content;
+    max-width: 220px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border, #41454a);
+    background: #1b1d1f;
+    color: var(--text, #e8eaed);
+    font-size: 11px;
+    font-weight: 400;
+    letter-spacing: 0;
+    line-height: 1.45;
+    white-space: normal;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+    visibility: hidden;
+    opacity: 0;
+    transition: opacity 0.12s;
+    pointer-events: none;
+}
+.mpx-warn:hover .mpx-tip, .mpx-warn:focus .mpx-tip { visibility: visible; opacity: 1; }
 /* A group of rows on a darker inset, hairlines between the rows. */
 .mpx-box {
     display: flex;
