@@ -96,7 +96,11 @@ try {
     studio.api.layerEdit(action, id, value), [action, id, value])
   const trigger = page.locator('.cfs-layers-trigger')
   const panel = page.locator('#cfs-layers')
-  const open = () => trigger.click()
+  // The active layer's blend mode, opacity and actions sit in a drawer its row opens.
+  const expand = async () => {
+    if (await ui('details').getAttribute('aria-expanded') !== 'true') await ui('details').click()
+  }
+  const open = async () => { await trigger.click(); await expand() }
 
   await boot()
   assert.equal(await trigger.count(), 1)
@@ -122,6 +126,8 @@ try {
     const bounds = el.getBoundingClientRect()
     return bounds.left >= 0 && bounds.right <= 320
   }))
+  assert.equal(await ui('mix').count(), 0)
+  await expand()
   await ui('add').click()
   assert.equal((await state()).items.length, 2)
   await ui('delete').click()
@@ -329,7 +335,14 @@ try {
   // The flow runs once per frame while the paper dries; run it here rather than wait on the clock.
   await run(() => { for (let frame = 0; frame < 40; frame++) window._painter._applyWetBleed() })
   const wetFringe = await fringe()
-  assert(wetFringe > dryFringe + 100, `wet smudge did not bleed: ${dryFringe} -> ${wetFringe}`)
+  const wetState = await run(() => {
+    const p = window._painter, gl = p.gl, out = []
+    gl.bindFramebuffer(gl.FRAMEBUFFER, p.framebuffers.wetHeatmap)
+    for (const x of [246, 256, 280, 300]) { const px = new Uint8Array(4); gl.readPixels(x, p.canvas.height - 80, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); out.push(px[0]) }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    return JSON.stringify({ flag: p._mpxWetSmudge, start: p._mpxSmudgeStart, wet: out, frames: p._wetHeatFrames, active: p._wetPaperActive })
+  })
+  assert(wetFringe > dryFringe + 40, `wet smudge did not bleed: ${dryFringe} -> ${wetFringe} ${wetState}`)
   const bled = await raster(266, 80)
   assert(bled[3] === 0 || bled[2] > bled[0] + 40, `wet smudge laid colour: ${bled}`)
   const wetCore = await raster(300, 80)

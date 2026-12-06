@@ -12,111 +12,219 @@
     border-color: var(--accent);
     color: var(--text);
 }
+
+/* The layer panel: a plain stack of rows; the active row opens a drawer under it
+   (blend mode, opacity, layer actions). Colours come from the app's own palette. */
 .cfs-layers {
     position: absolute;
-    inset-block-start: calc(100% + 2px);
+    inset-block-start: calc(100% + 4px);
     inset-inline-end: 0;
     z-index: 20;
-    width: min(278px, 100%);
+    width: min(286px, 100%);
     box-sizing: border-box;
-    padding: 9px;
-    border: 1px solid #55545c;
-    border-radius: 12px;
-    background: #24242a;
-    color: #f0edf1;
-    box-shadow: 0 6px 24px #0008;
+    padding: 10px;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--panel);
+    color: var(--text);
+    box-shadow: 0 10px 32px #0009;
     font: 12px/1.35 system-ui, sans-serif;
 }
 .cfs-layers[hidden] { display: none; }
-.cfs-layers header, .cfs-layer-row, .cfs-layer-controls label, .cfs-layer-actions {
+.cfs-layers svg { display: block; flex: none; }
+
+.cfs-layers header {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 2px;
+    padding: 0 0 8px 4px;
 }
-.cfs-layers header { padding-bottom: 7px; }
-.cfs-layer-controls {
-    display: grid;
-    gap: 6px;
-    padding-bottom: 8px;
-    margin-bottom: 7px;
-    border-bottom: 1px solid #3a3940;
-}
-.cfs-layers select {
-    width: 100%;
-    min-height: 27px;
-    padding: 2px 6px;
-    border: 1px solid #5b5765;
-    border-radius: 5px;
-    background: #37353e;
-    color: inherit;
-    font: inherit;
-    color-scheme: dark;
-}
-.cfs-layers select:hover { background: #4b4359; }
-.cfs-layer-controls output { min-width: 3.2em; text-align: end; font-variant-numeric: tabular-nums; }
-.cfs-layer-select small {
-    flex: none;
-    padding: 1px 5px;
-    border-radius: 4px;
-    background: #ffffff14;
-    color: #cfc7da;
-    font-size: 10.5px;
-    white-space: nowrap;
-}
-.cfs-layer-select small:empty { display: none; }
-.cfs-layer-select input[type="text"] { flex: 1; min-width: 0; }
-.cfs-layer-actions { padding-top: 6px; border-top: 1px solid #3a3940; margin-top: 4px; }
-.cfs-layer-files { border-top: none; margin-top: 0; padding-top: 4px; }
-.cfs-layer-actions button { flex: 1; }
-.cfs-layers header strong { font-size: 14px; flex: 1; }
-.cfs-layer-list { overflow-y: auto; max-height: min(220px, 36vh); }
-.cfs-layer-row { padding: 3px 5px; margin-bottom: 3px; border-radius: 7px; background: #303037; }
-.cfs-layer-row[data-active="true"] { background: #52456c; box-shadow: inset 0 0 0 1px #af94d9; }
-.cfs-layers button, .cfs-layers input[type="text"] {
-    border: 1px solid #5b5765;
-    background: #37353e;
-    color: inherit;
-    border-radius: 5px;
-    min-height: 25px;
-    padding: 2px 6px;
-    font: inherit;
-}
-.cfs-layers button:disabled { opacity: .42; }
-.cfs-layers button:not(:disabled):hover { background: #4b4359; }
-.cfs-layers :focus-visible { outline: 2px solid #d4b8ff; outline-offset: -2px; }
-.cfs-layers .cfs-layer-select {
-    display: flex;
-    align-items: center;
-    text-align: start;
-    width: 100%;
-    min-width: 0;
-    gap: 7px;
+.cfs-layers header strong { flex: 1; font-size: 13px; font-weight: 600; letter-spacing: .02em; }
+
+/* Every button starts quiet; only what is selected or hovered takes a surface. */
+.cfs-layers button {
+    border: 0;
+    border-radius: 7px;
     background: transparent;
-    border-color: transparent;
-    cursor: grab;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
 }
-.cfs-layer-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
-.cfs-layer-thumb {
-    display: block;
-    flex: 0 0 34px;
-    height: 34px;
-    overflow: hidden;
-    border-radius: 4px;
-    background: conic-gradient(#b4afb9 25%, #e3dfe8 0 50%, #b4afb9 0 75%, #e3dfe8 0) 0 0 / 10px 10px;
-}
-.cfs-layers .cfs-layer-eye {
-    flex: none;
+.cfs-layers button:disabled { opacity: .3; cursor: default; }
+.cfs-layers button:not(:disabled):hover { background: #ffffff12; }
+.cfs-layers :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.cfs-layers .cfs-layer-icon {
     display: grid;
     place-items: center;
     width: 28px;
+    height: 28px;
     padding: 0;
-    background: transparent;
-    border-color: transparent;
-    color: #e6dcf5;
+    color: var(--muted);
 }
-.cfs-layer-row[data-hidden="true"] .cfs-layer-eye { color: #8c8794; }
-.cfs-layer-row[data-hidden="true"] .cfs-layer-select { opacity: .45; }
+.cfs-layers .cfs-layer-icon:not(:disabled):hover { color: var(--text); }
+
+.cfs-layer-list {
+    overflow-y: auto;
+    max-height: min(300px, 46vh);
+    margin-inline: -2px;
+    padding-inline: 2px;
+}
+.cfs-layer-row {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 4px 4px 4px 5px;
+    margin-bottom: 2px;
+    border-radius: 10px;
+}
+.cfs-layer-row:hover { background: #ffffff0a; }
+/* The selected layer is the filled row, as in Procreate; nothing else marks it. */
+.cfs-layer-row[data-active="true"] { background: #2f5d8c; color: #fff; }
+.cfs-layer-row[data-active="true"]:hover { background: #33659a; }
+.cfs-layers .cfs-layer-select {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    text-align: start;
+    cursor: grab;
+}
+.cfs-layers .cfs-layer-select:hover { background: transparent; }
+.cfs-layer-thumb {
+    display: block;
+    flex: 0 0 40px;
+    height: 40px;
+    overflow: hidden;
+    border-radius: 6px;
+    box-shadow: 0 0 0 1px #0006;
+    background: conic-gradient(#c9c9cc 25%, #ececee 0 50%, #c9c9cc 0 75%, #ececee 0) 0 0 / 10px 10px;
+}
 .cfs-layer-thumb canvas { width: 100%; height: 100%; display: block; }
-.cfs-layer-controls input[type="range"] { flex: 1; min-width: 30px; }
-.cfs-layers input { accent-color: #bd9ee8; }
-.cfs-layer-actions { flex-wrap: wrap; }
+.cfs-layer-name {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12.5px;
+}
+.cfs-layer-select small {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+    color: var(--muted);
+    font-size: 11px;
+    white-space: nowrap;
+}
+.cfs-layer-select small:empty { display: none; }
+.cfs-layer-select small svg { width: 12px; height: 12px; }
+.cfs-layer-select input[type="text"] {
+    flex: 1;
+    min-width: 0;
+    min-height: 26px;
+    padding: 2px 6px;
+    border: 1px solid var(--accent);
+    border-radius: 6px;
+    background: #1b1d1f;
+    color: inherit;
+    font: inherit;
+    -webkit-user-select: text;
+    user-select: text;
+}
+.cfs-layers .cfs-layer-eye {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    color: var(--text);
+}
+.cfs-layer-row[data-hidden="true"] .cfs-layer-eye { color: #70757b; }
+.cfs-layer-row[data-hidden="true"] .cfs-layer-select { opacity: .4; }
+
+/* The blend-mode button on each row: says the mode when it is not Normal, and
+   opens the drawer. */
+.cfs-layers .cfs-layer-mode {
+    display: flex;
+    flex-direction: row-reverse;
+    align-items: center;
+    gap: 2px;
+    flex: none;
+    height: 28px;
+    padding: 0 4px 0 7px;
+    color: var(--muted);
+    font-size: 11px;
+    white-space: nowrap;
+}
+.cfs-layer-mode svg { transition: transform .15s; }
+.cfs-layer-mode[aria-expanded="true"] svg { transform: rotate(180deg); }
+.cfs-layer-row[data-active="true"] .cfs-layer-mode,
+.cfs-layer-row[data-active="true"] small { color: #ffffffcc; }
+
+/* The active layer's drawer, opened from its blend-mode button. */
+.cfs-layer-controls {
+    display: grid;
+    gap: 8px;
+    padding: 8px 10px 6px;
+    margin: 0 0 4px;
+    border-radius: 10px;
+    background: var(--surface);
+}
+.cfs-layers select {
+    width: 100%;
+    height: 28px;
+    padding: 0 8px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: #1f2123;
+    color: inherit;
+    font: inherit;
+    color-scheme: dark;
+    cursor: pointer;
+}
+.cfs-layers select:hover { border-color: #5a5f66; }
+.cfs-layer-controls label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--muted);
+    font-size: 11.5px;
+}
+.cfs-layer-controls input[type="range"] { flex: 1; min-width: 30px; accent-color: var(--accent); cursor: pointer; }
+.cfs-layer-controls output {
+    min-width: 2.9em;
+    color: var(--text);
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+}
+.cfs-layer-actions { display: flex; align-items: center; }
+.cfs-layer-controls .cfs-layer-actions {
+    justify-content: space-between;
+    margin: -2px -6px 0;
+    padding-top: 4px;
+    border-top: 1px solid #ffffff10;
+}
+.cfs-layers .cfs-layer-icon[aria-pressed="true"] { color: var(--accent); }
+.cfs-layers .cfs-layer-danger:not(:disabled):hover { background: #e0575722; color: #f08a8a; }
+
+/* Project files: needed now and then, so they sit quietly at the foot. */
+.cfs-layer-files {
+    gap: 4px;
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+}
+.cfs-layer-files button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    flex: 1;
+    height: 28px;
+    color: var(--muted);
+    font-size: 11.5px;
+}
+.cfs-layer-files button:hover { color: var(--text); }

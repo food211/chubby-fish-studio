@@ -18,9 +18,24 @@
       tools.insertBefore(colors, panel);
       let dragged = null;
       let renaming = null;
+      let expanded = false;
       const EYE = 'width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"';
       const EYE_OPEN = `<svg ${EYE}><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg>`;
-      const EYE_SHUT = `<svg ${EYE}><path d="M2 6.5s2.2 3 6 3 6-3 6-3M4 8.6 3 10.2M8 9.5v1.8M12 8.6l1 1.6"/></svg>`;
+      const icon = paths => `<svg ${EYE}>${paths}</svg>`;
+      const ICONS = {
+        add: icon('<path d="M8 3v10M3 8h10"/>'),
+        close: icon('<path d="M4 4l8 8M12 4l-8 8"/>'),
+        up: icon('<path d="M8 12.5v-9M4 7l4-4 4 4"/>'),
+        down: icon('<path d="M8 3.5v9M4 9l4 4 4-4"/>'),
+        copy: icon('<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5"/>'),
+        lock: icon('<rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>'),
+        unlock: icon('<rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 4.8-1"/>'),
+        delete: icon('<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/>'),
+        chevron: icon('<path d="M4.5 6.5 8 10l3.5-3.5"/>'),
+        save: icon('<path d="M8 2.5v8M4.5 7.5 8 11l3.5-3.5M3 13.5h10"/>'),
+        open: icon('<path d="M2.5 4.5h4L8 6h5.5v6.5h-11z"/>'),
+      };
+      const EYE_SHUT =`<svg ${EYE}><path d="M2 6.5s2.2 3 6 3 6-3 6-3M4 8.6 3 10.2M8 9.5v1.8M12 8.6l1 1.6"/></svg>`;
 
       // Every mode the runtime accepts needs a name here; a missing one is a bug.
       // The menu offers only blend modes: its "Normal" is the push layer (KM pigment that the
@@ -89,10 +104,13 @@
           return true;
         }
 
-        function button(text, description, key, handler, disabled = false) {
+        // An icon-only button carries its meaning in the title and aria-label.
+        function button(text, description, key, handler, disabled = false, glyph = '') {
           const node = doc.createElement('button');
           node.type = 'button';
-          node.textContent = text;
+          if (glyph) node.innerHTML = glyph;
+          if (text) node.append(text);
+          if (glyph && !text) node.className = 'cfs-layer-icon';
           node.title = description;
           node.setAttribute('aria-label', description);
           node.dataset.layerControl = key;
@@ -105,9 +123,9 @@
         const heading = doc.createElement('header');
         const caption = doc.createElement('strong');
         caption.textContent = label;
-        heading.append(caption, button('+', word('Add layer', '添加图层'), 'add', () => edit('add'),
-          state.items.length >= state.limit));
-        heading.append(button('×', word('Close layers', '关闭图层'), 'close', close));
+        heading.append(caption, button('', word('Add layer', '添加图层'), 'add', () => edit('add'),
+          state.items.length >= state.limit, ICONS.add));
+        heading.append(button('', word('Close layers', '关闭图层'), 'close', close, false, ICONS.close));
 
         const list = doc.createElement('div');
         list.className = 'cfs-layer-list';
@@ -127,9 +145,20 @@
           thumb.className = 'cfs-layer-thumb';
           const preview = api.layerThumbnail(id);
           if (preview) thumb.appendChild(preview);
+          // Locked shows beside the name; the blend mode is its own button (below).
           const indicator = doc.createElement('small');
-          indicator.textContent = [modes.badge(layer.mix), layer.locked ? '🔒' : ''].filter(Boolean).join(' ');
-          indicator.title = modes.label(layer.mix);
+          if (layer.locked) indicator.innerHTML = ICONS.lock;
+          // Procreate's "N": names the blend mode when it is not Normal, and opens
+          // this layer's drawer (opacity, blend mode, actions) under its row.
+          const open = selected && expanded;
+          const details = button(modes.badge(layer.mix),
+            word('Blend mode and opacity: ', '混合模式与不透明度：') + modes.label(layer.mix),
+            selected ? 'details' : 'details-' + id, () => {
+              expanded = !open;
+              if (selected || !edit('select', id)) render();
+            }, false, ICONS.chevron);
+          details.className = 'cfs-layer-mode';
+          details.setAttribute('aria-expanded', String(open));
           // Renaming swaps the row's button for a text field, which a button may not contain.
           const naming = renaming === id;
           let name;
@@ -193,15 +222,16 @@
             const field = doc.createElement('div');
             field.className = 'cfs-layer-select';
             field.append(thumb, name, indicator);
-            row.append(field, visibility);
-          } else row.append(select, visibility);
+            row.append(field, details, visibility);
+          } else row.append(select, details, visibility);
           list.appendChild(row);
+          if (open) list.appendChild(drawer(layer, index, rows.length));
         }
 
-        const layer = state.items.find(item => item.id === state.active);
+        // The drawer of the active layer: blend mode, opacity and the layer actions.
+        // It stays shut until asked for, so the list reads as a plain stack of layers.
+        function drawer(layer, index, count) {
         const { id } = layer;
-        const index = state.items.indexOf(layer);
-        // Like Photoshop and Procreate: the active layer's mode and opacity sit above the list.
         const controls = doc.createElement('div');
         controls.className = 'cfs-layer-controls';
         const opacity = doc.createElement('label');
@@ -237,15 +267,20 @@
         const actions = doc.createElement('div');
         actions.className = 'cfs-layer-actions';
         actions.append(
-          button('↑', word('Move layer up', '上移图层'), 'up', () => edit('move', id, index + 1), index === rows.length - 1),
-          button('↓', word('Move layer down', '下移图层'), 'down', () => edit('move', id, index - 1), index === 0),
-          button(word('Copy', '复制'), word('Duplicate layer', '复制图层'), 'copy', () => edit('duplicate', id), rows.length >= state.limit),
-          button(layer.locked ? word('Unlock', '解锁') : word('Lock', '锁定'),
-            layer.locked ? word('Unlock layer', '解锁图层') : word('Lock layer', '锁定图层'),
-            'lock', () => edit('locked', id)),
-          button(word('Delete', '删除'), word('Delete layer', '删除图层'), 'delete',
-            () => edit('delete', id), rows.length === 1 || layer.locked)
+          button('', word('Move layer up', '上移图层'), 'up', () => edit('move', id, index + 1), index === count - 1, ICONS.up),
+          button('', word('Move layer down', '下移图层'), 'down', () => edit('move', id, index - 1), index === 0, ICONS.down),
+          button('', word('Duplicate layer', '复制图层'), 'copy', () => edit('duplicate', id), count >= state.limit, ICONS.copy),
+          button('', layer.locked ? word('Unlock layer', '解锁图层') : word('Lock layer', '锁定图层'),
+            'lock', () => edit('locked', id), false, layer.locked ? ICONS.lock : ICONS.unlock),
+          button('', word('Delete layer', '删除图层'), 'delete',
+            () => edit('delete', id), count === 1 || layer.locked, ICONS.delete)
         );
+        actions.querySelector('[data-layer-control="lock"]').setAttribute('aria-pressed', String(layer.locked));
+        actions.querySelector('[data-layer-control="delete"]').classList.add('cfs-layer-danger');
+        controls.append(actions);
+        return controls;
+        }
+
         const files = doc.createElement('div');
         files.className = 'cfs-layer-actions';
         const picker = doc.createElement('input');
@@ -276,13 +311,13 @@
               link.download = 'chubby-fish-' + Date.now() + '.cfs';
               link.click();
               window.setTimeout(() => URL.revokeObjectURL(url), 5000);
-            }),
+            }, false, ICONS.save),
           button(word('Open project', '打开项目'), word('Open an editable .cfs file', '打开可编辑的 .cfs 文件'),
-            'import', () => picker.click()),
+            'import', () => picker.click(), false, ICONS.open),
           picker,
         );
         files.classList.add('cfs-layer-files');
-        panel.replaceChildren(heading, controls, list, actions, files);
+        panel.replaceChildren(heading, list, files);
         list.scrollTop = scroll;
         if (focus) {
           const control = [...panel.querySelectorAll('[data-layer-control]')]
