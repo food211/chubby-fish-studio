@@ -40,6 +40,10 @@ window.__ModuleLoader__.load({
       "Send": "发送",
       "Settings": "设置",
       "Canvas resolution": "画布分辨率",
+      "Standard": "标准",
+      "Sharp": "清晰",
+      "High": "高清",
+      "Max": "最高",
       "Canvas": "画布",
       "Recording folder": "录制保存目录",
       "Save to": "保存到",
@@ -1183,15 +1187,16 @@ __MPX_VENDOR__
       let draftMode = controller.settings.mode;
 
       // Four sizes spread over what this panel allows; any other width goes in the box.
-      const PRESET_COUNT = 4;
-      const presets = Array.from({ length: PRESET_COUNT }, (_unused, index) => {
-        if (index === PRESET_COUNT - 1) return maxPixels;
-        return Math.round((minPixels + (maxPixels - minPixels) * index / (PRESET_COUNT - 1)) / 10) * 10;
+      const PRESET_NAMES = ['Standard', 'Sharp', 'High', 'Max'];
+      const presets = PRESET_NAMES.map((_name, index) => {
+        if (index === PRESET_NAMES.length - 1) return maxPixels;
+        return Math.round((minPixels + (maxPixels - minPixels) * index / (PRESET_NAMES.length - 1)) / 10) * 10;
       });
-      const presetButtons = presets.map((pixels) => {
+      const presetButtons = presets.map((pixels, index) => {
         const presetButton = window.document.createElement('button');
         presetButton.type = 'button';
-        presetButton.textContent = String(pixels);
+        presetButton.textContent = t(PRESET_NAMES[index]);
+        presetButton.title = pixels + ' px';
         presetButton.addEventListener('click', () => {
           number.value = String(pixels);
           refreshDraft();

@@ -1291,7 +1291,7 @@ const OVERRIDES = `
     flex: 1 1 0;
     min-width: 0;
     height: 24px;
-    padding: 0 12px;
+    padding: 0 6px;
     font: inherit;
     font-size: 12px;
     color: var(--muted, #a5aab0);
@@ -1310,7 +1310,7 @@ const OVERRIDES = `
     font-weight: 600;
 }
 .mpx-field:not(.mpx-field-col) > .mpx-seg { flex: 0 0 auto; }
-.mpx-field:not(.mpx-field-col) > .mpx-seg button { flex: 0 0 auto; min-width: 56px; }
+.mpx-field:not(.mpx-field-col) > .mpx-seg button { flex: 0 0 auto; min-width: 56px; padding: 0 12px; }
 .mpx-seg-formats { gap: 4px; }
 .mpx-seg-formats button:disabled { cursor: default; opacity: 1; }
 .mpx-mode-pill {
