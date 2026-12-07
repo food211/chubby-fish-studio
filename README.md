@@ -9,7 +9,7 @@
 
 **右侧栏里一张你和 AI 共用的画布**：真实的颜料混色、真实的湿画扩散。和你的AI在同一块画布上一起作画吧。
 
-MIT · v0.12.0 · [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 插件 · [English](README.en.md)
+MIT · v0.13.0 · [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 插件 · [English](README.en.md)
 
 > 用下来有问题、想许愿新功能，或者想看看别人画了什么：[在 Discussions 的插件帖里聊](https://github.com/deepseek-ai/deepseek-harness/discussions/13604)。
 
@@ -75,7 +75,7 @@ MIT · v0.12.0 · [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-har
 - 也可以用 DSH 自带的 **Plugins → Discover**：在 **Index sources** 里加上 `https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json`，从那里装，以后也在那里更新。
 - 用上面地址直接装的，升级时在 **Plugins** 页面卸载，再用同一个地址装一次。
 
-每一版改了什么见 [Releases](https://github.com/food211/chubby-fish-studio/releases)。你的画、图层和设置存在 DSH 的数据目录（`~/.dsh`）里，不在插件里，升级、重装后都还在。想固定在某个版本，在地址后面加版本号，例如 `github:food211/chubby-fish-studio#v0.12.0`。
+每一版改了什么见 [Releases](https://github.com/food211/chubby-fish-studio/releases)。你的画、图层和设置存在 DSH 的数据目录（`~/.dsh`）里，不在插件里，升级、重装后都还在。想固定在某个版本，在地址后面加版本号，例如 `github:food211/chubby-fish-studio#v0.13.0`。
 
 ## 和它一起画
 
@@ -168,11 +168,12 @@ MIT · v0.12.0 · [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-har
 
 ## 图层
 
-- 一个会话一张画布，点击「图层」管理独立画层。画笔、涂抹和清空只作用于当前可见且未锁定的图层。图层和笔触共用撤销历史。
+- 一个会话一张画布，最多 32 个图层，点击「图层」管理。画笔、涂抹和清空只作用于当前可见且未锁定的图层。图层和笔触共用撤销历史。
 - 新图层默认是「正常」：画笔会把下方可见图层当作同一张画布来混色、推色，结果存在本层，所以分层画和画在一层上颜色一致。
 - 每个图层可以选混合模式（正片叠底、滤色、叠加、柔光、色相等 16 种，公式同 Photoshop），白纸也参与混合。本层内的笔触始终按颜料混色。画布、取色与 PNG 都使用同一份合成结果。
 - 图层面板：点图层右侧的小箭头展开混合模式、不透明度和上移、下移、复制、锁定、删除；双击改名，拖动排序，眼睛开关显示。按住标题可以把面板拖到画室内任意位置，双击标题复位。
-- 会话自动保存可编辑图层。图层面板也能保存和打开 `.cfs` 项目，PNG 用于分享画面。
+- AI 和你有同样的图层权限：它能新建、切换、排序、隐藏、锁定图层，改名字、不透明度和混合模式，每一步都进撤销历史，你随时能撤回。它只在需要单独修改的部分分层，不会一笔开一层。
+- 每次停笔会自动保存全部图层，只上传改过的那几层；保存失败面板会提示。图层面板也能保存和打开 `.cfs` 项目，PNG 用于分享画面。
 
 ## 已知限制
 

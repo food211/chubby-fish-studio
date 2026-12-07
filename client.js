@@ -13458,7 +13458,7 @@ return {
         '<div class="mpx-modal-card" role="dialog" aria-modal="true" aria-labelledby="mpx-settings-title" tabindex="-1">',
         '<header class="mpx-modal-head">',
         `<h3 id="mpx-settings-title">${t('Settings')}</h3>`,
-        `<span class="mpx-version">v${"0.12.0"}</span>`,
+        `<span class="mpx-version">v${"0.13.0"}</span>`,
         '</header>',
         '<div class="mpx-modal-body">',
 

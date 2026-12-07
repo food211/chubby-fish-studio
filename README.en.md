@@ -9,7 +9,7 @@
 
 **One canvas in the right sidebar, shared by you and the AI**: real pigment mixing, real wet-on-wet bleeding. Paint on the same canvas as your AI.
 
-MIT · v0.12.0 · a plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
+MIT · v0.13.0 · a plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 
 > Questions, feature wishes, or just want to see what others painted: [the plugin thread in Discussions](https://github.com/deepseek-ai/deepseek-harness/discussions/13604).
 
@@ -75,7 +75,7 @@ After that, **🐟 肥鱼画室** appears **at the foot of the left sidebar, nex
 - Or use DSH's own **Plugins → Discover**: add `https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json` under **Index sources**, install from there, and update from there later.
 - If you installed from the address above, uninstall it on the **Plugins** page and install it again from the same address.
 
-What each version changed is on the [Releases](https://github.com/food211/chubby-fish-studio/releases) page. Your paintings, layers and settings live in DSH's data folder (`~/.dsh`), not in the plugin, so they survive upgrades and reinstalls. To stay on one version, add it to the address, e.g. `github:food211/chubby-fish-studio#v0.12.0`.
+What each version changed is on the [Releases](https://github.com/food211/chubby-fish-studio/releases) page. Your paintings, layers and settings live in DSH's data folder (`~/.dsh`), not in the plugin, so they survive upgrades and reinstalls. To stay on one version, add it to the address, e.g. `github:food211/chubby-fish-studio#v0.13.0`.
 
 ## Painting with it
 
@@ -168,11 +168,12 @@ Click **the ● at the bottom left of the panel** to start / stop. When it stops
 
 ## Layers
 
-- One canvas per session. Open **Layers** to manage independent paint layers. Brushes, smudge and Clear affect the active visible, unlocked layer. Layer changes and strokes share the undo history.
+- One canvas per session, up to 32 layers. Open **Layers** to manage them. Brushes, smudge and Clear affect the active visible, unlocked layer. Layer changes and strokes share the undo history.
 - A new layer is **Normal**: the brush mixes and pushes the visible layers below as if they were one canvas and keeps the result on its own layer, so painting in layers gives the same colour as painting on one.
 - Each layer can take a blend mode (Multiply, Screen, Overlay, Soft Light, Hue and the rest, 16 in all, as in Photoshop), with the paper taking part in the blend. Strokes within a layer always mix as pigment. The canvas, eyedropper and PNG use the same composite.
 - The layer panel: the small arrow on a layer opens its blend mode, opacity and move up, move down, duplicate, lock and delete; double-click renames, dragging reorders, the eye shows and hides. Drag the panel by its title to anywhere inside the studio; double-click the title to put it back.
-- Sessions autosave editable layers. The layer panel also saves and opens `.cfs` projects. Use PNG to share the rendered painting.
+- The AI has the same layer rights as you: it can add, select, reorder, hide and lock layers and change their name, opacity and blend mode. Every step goes into the undo history, so you can take it back. It splits a part onto its own layer when that part may need changing alone, not one layer per stroke.
+- Every pause in painting saves all layers, uploading only the ones that changed; the panel tells you if a save fails. The layer panel also saves and opens `.cfs` projects. Use PNG to share the rendered painting.
 
 ## Known limitations
 
