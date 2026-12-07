@@ -198,7 +198,7 @@ export const inject = ['webServer']
 const CANVAS_PROMPT = [
   'The user has a pigment-mixing painting canvas: the 肥鱼画室 panel in the right sidebar. You can see it and paint on it through the same pigment pipeline the user paints with.',
   'Look at three prices: `canvas_glance` (the whole canvas as a thumbnail — placement and big shapes), `canvas_zoom` (one rectangle in canvas fractions, enlarged — a detail for the price of the crop), `canvas_look` (full size plus brush, palette and colours — when colour or an exact edge matters, or before advising on the painting). `canvas_state` gives the same facts without a picture and is not a look.',
-  'You cannot paint blind: `canvas_draw` refuses strokes until you have looked at the whole canvas this session, and again if the canvas has changed since that look (the user painted, undid, cleared, or the panel reloaded). After a refusal, look (a glance is enough), then draw — never retry it unchanged. Your own strokes and a confirmed clear let you continue painting directly. Clearing, deleting or hiding a layer needs no permission: everything is undoable, so glance after a big change and undo it if it went wrong.',
+  'You cannot paint blind: `canvas_draw` refuses strokes until you have looked at the whole canvas this session, and again if the canvas has changed since that look (the user painted, undid, cleared, or the panel reloaded). After a refusal, look (a glance is enough), then draw — never retry it unchanged. Your own strokes and a confirmed clear let you continue painting directly.',
   '`canvas_draw` paints strokes, and also carries `smudge` plus the undo/redo/clear actions; every stroke lands in the user undo stack. Points are canvas pixels, or fractions of the canvas when every value is in 0-1 (a value a little outside, up to 1.25, still reads as a fraction and is pulled back onto the edge). Out-of-range numbers and coordinates are clamped to the nearest legal value and the reply lists what was corrected, so a stroke still paints instead of failing.',
   `Strokes and Clear paint the active layer (canvas_state), which must be visible and unlocked; looks show the visible composite. At most ${LAYER_LIMIT} layers. \`canvas_layers\` (the "layers" group) edits them as the user can: give a part its own layer only if it may change alone, never one per stroke.`,
   'Keep a call to a handful of strokes, about eight: a long or wide call that gets mangled costs the whole batch, while small calls lose only their own. A path can be the compact string "0.36,0.60 0.37,0.65", sturdier for long paths, and curves are curves — "… q cx,cy x,y" is one arc.',
@@ -2002,7 +2002,7 @@ export function apply(ctx) {
           action: {
             type: 'string',
             enum: ['undo', 'redo', 'clear'],
-            description: 'Run one canvas action instead of painting strokes.',
+            description: 'Run one canvas action instead of painting strokes. clear needs no permission and can be undone; check the result.',
           },
           strokes: {
             type: 'array',
@@ -2113,7 +2113,7 @@ export function apply(ctx) {
               return { text: 'Clear requested; the panel has not confirmed the new canvas. Check with canvas_glance before painting.' }
             }
             lastSeen.set(sessionId, stampOf(snapshots.get(sessionId)))
-            return { text: 'Cleared the active layer. Ready to paint; if it was the wrong layer, undo brings it back.' }
+            return { text: 'Cleared the active layer. Ready to paint.' }
           }
           if (!dispatch(sessionId, [{ type: action }])) return { text: CARD_TEXT.notOpen }
           // The canvas moved under the model's feet: the next stroke needs a fresh look,
@@ -2639,7 +2639,7 @@ export function apply(ctx) {
               additionalProperties: false,
               required: ['action'],
               properties: {
-                action: { type: 'string', enum: LAYER_ACTIONS },
+                action: { type: 'string', enum: LAYER_ACTIONS, description: 'delete needs no permission and can be undone; check the result.' },
                 layer: { type: 'integer', description: 'Layer id; default active. add goes above the active layer.' },
                 name: { type: 'string', description: 'rename, up to 64 chars.' },
                 opacity: { type: 'number', description: '0-1.' },
@@ -2708,10 +2708,7 @@ export function apply(ctx) {
         })
         if (receipt.layers.length < ops.length) lines.push(`${ops.length - receipt.layers.length} edit(s) never ran: the panel closed or stopped.`)
         const fixed = notes.length ? `\nCorrected: ${notes.join('; ')}.` : ''
-        // Edits that change the picture: worth one look, and one undo each if wrong.
-        const visible = receipt.layers.some(result => result.ok && result.action !== 'select' && result.action !== 'rename' && result.action !== 'locked')
-        const check = visible ? '\nThe picture changed: canvas_glance to check; undo reverses one edit.' : ''
-        return { text: `${lines.join('\n')}\n${describeLayers(after ?? layerState)}${fixed}${check}` }
+        return { text: `${lines.join('\n')}\n${describeLayers(after ?? layerState)}${fixed}` }
       },
     }, { when: whenToolGroupLoaded('layers') })
 
