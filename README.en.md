@@ -9,7 +9,7 @@
 
 **One canvas in the right sidebar, shared by you and the AI**: real pigment mixing, real wet-on-wet bleeding. Paint on the same canvas as your AI.
 
-MIT · v0.11.0 · a plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
+MIT · v0.12.0 · a plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 
 > Questions, feature wishes, or just want to see what others painted: [the plugin thread in Discussions](https://github.com/deepseek-ai/deepseek-harness/discussions/13604).
 
@@ -69,7 +69,13 @@ After that, **🐟 肥鱼画室** appears **at the foot of the left sidebar, nex
 
 > Requires DSH 0.2.x.
 
-**Upgrading**: there is no separate update package; installing fetches whatever is newest in the repository at that moment. To upgrade, uninstall Chubby Fish Studio on the **Plugins** page and install it again from the same address. Your paintings, layers and settings live in DSH's data folder (`~/.dsh`), not in the plugin, so they are still there afterwards. To stay on one version, add it to the address, e.g. `github:food211/chubby-fish-studio#v0.11.0`.
+**Upgrading**: Chubby Fish Studio is listed in the community catalog [awesome-dsh-plugin](https://awesome-dsh-plugin.com/p/food211/chubby-fish-studio/), so installing it from a plugin market lets you update it there:
+
+- With the community market [dsh-market](https://github.com/dsh-market/dsh-market), install Chubby Fish Studio from the market; when a new version is out it offers the update in one click, with what changed.
+- Or use DSH's own **Plugins → Discover**: add `https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json` under **Index sources**, install from there, and update from there later.
+- If you installed from the address above, uninstall it on the **Plugins** page and install it again from the same address.
+
+What each version changed is on the [Releases](https://github.com/food211/chubby-fish-studio/releases) page. Your paintings, layers and settings live in DSH's data folder (`~/.dsh`), not in the plugin, so they survive upgrades and reinstalls. To stay on one version, add it to the address, e.g. `github:food211/chubby-fish-studio#v0.12.0`.
 
 ## Painting with it
 

@@ -149,6 +149,15 @@ node build/build-client.mjs --src <upstream checkout>
 
 脚本逐文件注入并施加受断言保护的补丁：上游文件结构一变就报错退出，不会静默产出坏包。
 
+## 发版
+
+用户靠版本号和 Release 知道有新版：插件市场比较版本、显示更新说明，面板里的版本号也来自 `package.json`。每次发版：
+
+1. 改 `package.json` 的 `version`，同步两份 README 顶部的版本号和固定版本的示例地址
+2. 重新构建客户端（版本号编进 `client.js`），再跑一遍自检
+3. 提交并推送 `main`，打标签 `v<version>` 并推送
+4. `gh release create v<version>`，写这一版用户能感觉到的变化
+
 ## 自检
 
 改完元数据、文案或落笔参数后跑一遍：

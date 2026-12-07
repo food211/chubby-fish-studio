@@ -9,7 +9,7 @@
 
 **右侧栏里一张你和 AI 共用的画布**：真实的颜料混色、真实的湿画扩散。和你的AI在同一块画布上一起作画吧。
 
-MIT · v0.11.0 · [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 插件 · [English](README.en.md)
+MIT · v0.12.0 · [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 插件 · [English](README.en.md)
 
 > 用下来有问题、想许愿新功能，或者想看看别人画了什么：[在 Discussions 的插件帖里聊](https://github.com/deepseek-ai/deepseek-harness/discussions/13604)。
 
@@ -69,7 +69,13 @@ MIT · v0.11.0 · [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-har
 
 > 需要 DSH 0.2.x。
 
-**升级到新版**：没有单独的更新包，装上的就是安装那一刻仓库里的最新版。要升级，在 **Plugins** 页面把肥鱼画室卸载，再用同一个地址装一次。你的画、图层和设置存在 DSH 的数据目录（`~/.dsh`）里，不在插件里，重装后都还在。想固定在某个版本，在地址后面加版本号，例如 `github:food211/chubby-fish-studio#v0.11.0`。
+**升级到新版**：肥鱼画室收录在社区插件目录 [awesome-dsh-plugin](https://awesome-dsh-plugin.com/p/food211/chubby-fish-studio/) 里，从插件市场装，就能在那里更新：
+
+- 装了社区插件市场 [dsh-market](https://github.com/dsh-market/dsh-market) 的，在插件市场里装肥鱼画室；有新版时它会提示更新，一键升级，还能看这一版改了什么。
+- 也可以用 DSH 自带的 **Plugins → Discover**：在 **Index sources** 里加上 `https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json`，从那里装，以后也在那里更新。
+- 用上面地址直接装的，升级时在 **Plugins** 页面卸载，再用同一个地址装一次。
+
+每一版改了什么见 [Releases](https://github.com/food211/chubby-fish-studio/releases)。你的画、图层和设置存在 DSH 的数据目录（`~/.dsh`）里，不在插件里，升级、重装后都还在。想固定在某个版本，在地址后面加版本号，例如 `github:food211/chubby-fish-studio#v0.12.0`。
 
 ## 和它一起画
 
