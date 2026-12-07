@@ -29,7 +29,12 @@ DSH 从 Skill 打开下列文件。独立 MCP 用 `canvas_guide` 的 `topic` 传
 | `references/parameters.md` | 笔触全部字段、合法范围、自动夹取、形状与路径写法 | 写复杂笔触或形状之前 |
 | `references/recording.md` | 录制、导出格式、GIF/视频裁剪配方、面板 ● 键 | 用户说"录下来" |
 | `references/selection.md` | `canvas_mask` 选区：矩形、多边形、抖动边 | 要在一小块范围内作画 |
+| `references/layers.md` | `canvas_layers` 图层：分层时机、各操作、混合模式 | 要分层画、或用户提到图层 |
 | `references/pitfalls.md` | 硬约束和踩过的坑（白压深、作画顺序、撤销…） | 每次开新画前扫一眼 |
+
+## 图层
+
+画布可以分层，最多 32 层，你和用户权限相同。落笔只作用于当前层；`canvas_layers`（DSH 先加载 `layers` 组）新建、切换、排序、隐藏、锁定、改混合模式，每步都能撤销。要单独改的部分才分层，不要一笔一层。细节见 `references/layers.md`。
 
 ## 还有两把"内容型"工具
 

@@ -221,6 +221,11 @@ function __mpxBlankLayer() {
 const __mpxBlendModes = ['multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn',
     'hard-light', 'soft-light', 'difference', 'exclusion', 'add', 'hue', 'saturation', 'color', 'luminosity'];
 const __mpxMixModes = ['push', 'km', 'normal', ...__mpxBlendModes];
+// Older files and builds set these; a layer keeps them, but the panel and the agent
+// can no longer choose them.
+const __mpxLegacyMixModes = ['km', 'normal'];
+const __mpxOfferedMixModes = __mpxMixModes.filter(mode => !__mpxLegacyMixModes.includes(mode));
+const __mpxLayerActions = ['select', 'add', 'duplicate', 'delete', 'move', 'rename', 'opacity', 'visible', 'locked', 'mix'];
 
 function __mpxLayerState(paint) {
     if (!paint._mpxLayers) {
@@ -257,7 +262,8 @@ function __mpxLayerInfo() {
     const paint = __mpxPainter();
     if (!paint?._mpxLayers) return null;
     const { active, layers, revision } = paint._mpxLayers;
-    return { active, revision, limit: __mpxLayerLimit, items: layers.map(({ pixels, ...layer }) => layer) };
+    return { active, revision, limit: __mpxLayerLimit, modes: __mpxOfferedMixModes,
+        items: layers.map(({ pixels, ...layer }) => layer) };
 }
 
 function __mpxCanPaint() {
@@ -398,20 +404,48 @@ function __mpxLoadActiveLayer(paint) {
     paint.writeFromPixels(pixels || new Uint8Array(width * height * 4), width, height);
 }
 
-function __mpxEditLayers(action, id, value) {
+// Why a layer edit cannot be made now, or undefined when it can. The panel and the
+// agent both go through this one rule set. `id` is ignored by add (it goes above the
+// active layer); `move` takes the target position (0 = bottom); `visible` and
+// `locked` toggle without a value, or set it to a boolean.
+function __mpxLayerEditProblem(action, id, value) {
     const paint = __mpxPainter();
-    if (!paint || isDrawing || __mpxAgentPainting || __mpxResizeBusy || __mpxRestoringLayers) return false;
+    if (!paint || isDrawing || __mpxAgentPainting || __mpxResizeBusy || __mpxRestoringLayers) return 'busy';
+    if (!__mpxLayerActions.includes(action)) return 'unknown-action';
+    const state = __mpxLayerState(paint);
+    const index = state.layers.findIndex(layer => layer.id === id);
+    const layer = state.layers[index];
+    if (!layer && action !== 'add') return 'no-layer';
+    switch (action) {
+        case 'select': return state.active === id ? 'unchanged' : undefined;
+        case 'add': case 'duplicate': return state.layers.length >= __mpxLayerLimit ? 'limit' : undefined;
+        case 'delete': return state.layers.length === 1 ? 'last-layer' : layer.locked ? 'locked' : undefined;
+        case 'move':
+            if (!Number.isInteger(value) || value < 0 || value >= state.layers.length) return 'bad-position';
+            return value === index ? 'unchanged' : undefined;
+        case 'rename':
+            if (typeof value !== 'string' || !value.trim()) return 'bad-name';
+            return value.trim().slice(0, 64) === layer.name ? 'unchanged' : undefined;
+        case 'opacity':
+            if (!Number.isFinite(value) || value < 0 || value > 1) return 'bad-opacity';
+            return value === layer.opacity ? 'unchanged' : undefined;
+        case 'visible': case 'locked':
+            if (value === undefined) return undefined;
+            if (typeof value !== 'boolean') return 'bad-value';
+            return value === layer[action] ? 'unchanged' : undefined;
+        case 'mix':
+            if (!__mpxMixModes.includes(value)) return 'bad-mix';
+            return value === layer.mix ? 'unchanged' : undefined;
+    }
+}
+
+function __mpxEditLayers(action, id, value) {
+    if (__mpxLayerEditProblem(action, id, value)) return false;
+    const paint = __mpxPainter();
     const state = __mpxLayerState(paint);
     const index = state.layers.findIndex(layer => layer.id === id);
     const layer = state.layers[index];
     const activeIndex = state.layers.findIndex(item => item.id === state.active);
-    if (!layer && action !== 'add') return false;
-    if (action === 'select' && state.active === id) return false;
-    if ((action === 'add' || action === 'duplicate') && state.layers.length >= __mpxLayerLimit) return false;
-    if (action === 'delete' && (state.layers.length === 1 || layer.locked)) return false;
-    if (action === 'move' && (!Number.isInteger(value) || value < 0 || value >= state.layers.length || value === index)) return false;
-    if (action === 'rename' && (typeof value !== 'string' || !value.trim() || value.trim() === layer.name)) return false;
-    if (action === 'opacity' && (!Number.isFinite(value) || value < 0 || value > 1 || value === layer.opacity)) return false;
     const previous = state.active;
     __mpxRefreshLayerHistoryTip(paint);
     switch (action) {
@@ -437,12 +471,7 @@ function __mpxEditLayers(action, id, value) {
         case 'rename': layer.name = value.trim().slice(0, 64); break;
         case 'opacity': layer.opacity = value; break;
         case 'visible': case 'locked': layer[action] = !layer[action]; break;
-        case 'mix':
-            if (!__mpxMixModes.includes(value)) throw new Error('Unknown layer mix: ' + value);
-            if (layer.mix === value) return false;
-            layer.mix = value;
-            break;
-        default: return false;
+        case 'mix': layer.mix = value; break;
     }
     if (state.active !== previous || action === 'visible' || action === 'locked') __mpxLoadActiveLayer(paint);
     else paint.flush();

@@ -29,10 +29,11 @@
 
 ## 按需取用
 
-DSH 的绘画手册通过 `canvas-studio` Skill 阅读，以下三组工具通过 `canvas_tools` 加载后可在下一步使用。独立 MCP 直接列出工具，手册通过 `canvas_guide` 按章节读取。
+DSH 的绘画手册通过 `canvas-studio` Skill 阅读，以下四组工具通过 `canvas_tools` 加载后可在下一步使用。独立 MCP 直接列出工具，手册通过 `canvas_guide` 按章节读取。
 
 | DSH 组 | 工具 | 内容 |
 |---|---|---|
+| `layers` | `canvas_layers` | 图层：新建、切换、排序、隐藏、锁定、混合模式，见 `layers.md` |
 | `brushes` | `canvas_brushes` | 笔刷样张和说明 |
 | `notes` | `canvas_notes` | 共享画法笔记，先看索引，再按篇读 |
 | `sample` | `canvas_sample` | 读取指定像素的准确色值 |

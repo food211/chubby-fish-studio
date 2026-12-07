@@ -202,7 +202,7 @@ const CANVAS_PROMPT = [
   'Look at three prices: `canvas_glance` (the whole canvas as a thumbnail — placement and big shapes), `canvas_zoom` (one rectangle in canvas fractions, enlarged — a detail for the price of the crop), `canvas_look` (full size plus brush, palette and colours — when colour or an exact edge matters, or before advising on the painting). `canvas_state` gives the same facts without a picture and is not a look.',
   'You cannot paint blind: `canvas_draw` refuses strokes until you have looked at the whole canvas this session, and again if the canvas has changed since that look (the user painted, undid, cleared, or the panel reloaded). After a refusal, look (a glance is enough), then draw — never retry it unchanged. Your own strokes and a confirmed clear let you continue painting directly.',
   '`canvas_draw` paints strokes, and also carries `smudge` plus the undo/redo/clear actions; every stroke lands in the user undo stack. Points are canvas pixels, or fractions of the canvas when every value is in 0-1 (a value a little outside, up to 1.25, still reads as a fraction and is pulled back onto the edge). Out-of-range numbers and coordinates are clamped to the nearest legal value and the reply lists what was corrected, so a stroke still paints instead of failing.',
-  'Strokes and Clear edit the active layer in canvas_state. It must be visible and unlocked. Look, zoom and sampling show the visible composite, including any layers set to KM mixing.',
+  'Strokes and Clear edit the active layer in canvas_state. It must be visible and unlocked. Look, zoom and sampling show the visible composite. `canvas_layers` (load the "layers" group) edits the layer stack with the same rights the user has in the panel, up to the limit canvas_state reports: add a layer before a part you may want to change on its own (a background, a figure, a wash), not one per stroke.',
   'Keep a call to a handful of strokes, about eight: a long or wide call that gets mangled costs the whole batch, while small calls lose only their own. A path can be the compact string "0.36,0.60 0.37,0.65", sturdier for long paths, and curves are curves — "… q cx,cy x,y" is one arc.',
   'Brush widths catch people out: circle/flat/soft paint about 1x size, watercolor/dry/splatter about 2x size, and a watercolor lays down roughly half the pigment.',
   '**Before a new painting, load the `canvas-studio` skill** (the `skill` tool): it is this studio\'s manual — the working rhythm, the craft, every stroke field and shape, recording and export, selection, the known traps, and the shared painting memory. A single touch-up stroke does not need it. Everything about the studio that is long lives there or in the reference pages it indexes; this prompt only carries the rules that must never be missed.',
@@ -226,9 +226,47 @@ const CARD_TEXT = {
  * through canvas_tools. Looking and painting are always available.
  */
 const LAZY_TOOL_GROUPS = {
+  layers: 'canvas_layers',
   brushes: 'canvas_brushes',
   notes: 'canvas_notes',
   sample: 'canvas_sample',
+}
+
+/** What canvas_layers can do: the same edits as the panel's layer buttons. */
+const LAYER_ACTIONS = ['select', 'add', 'duplicate', 'delete', 'move', 'rename', 'opacity', 'visible', 'locked', 'mix']
+const LAYER_EDITS_PER_CALL = 16
+
+/**
+ * Why the panel refused a layer edit, in words.
+ * @param {string} reason - the panel's reason code.
+ * @param {{ items?: unknown[], limit?: number }} state - the layer state after the edits.
+ */
+function layerRefusal(reason, state) {
+  switch (reason) {
+    case 'limit': return `the canvas holds the most layers it can (${state.items?.length ?? '?'} of ${state.limit ?? '?'}); delete one first`
+    case 'last-layer': return 'the last layer cannot be deleted'
+    case 'locked': return 'the layer is locked; unlock it first'
+    case 'no-layer': return 'there is no layer with that id'
+    case 'unchanged': return 'it is already that way'
+    case 'busy': return 'the canvas was busy (a stroke, a resize or a load in progress); try again'
+    case 'bad-position': return 'that position is outside the stack'
+    default: return `refused (${reason})`
+  }
+}
+
+/**
+ * The layer stack in one line per layer, bottom first.
+ * @param {{ items?: object[], active?: number, limit?: number }} state - layer state from the panel.
+ */
+function describeLayers(state) {
+  const items = Array.isArray(state?.items) ? state.items : []
+  const rows = items.map((layer) => {
+    const flags = [layer.mix, `${Math.round((Number(layer.opacity) || 0) * 100)}%`]
+    if (!layer.visible) flags.push('hidden')
+    if (layer.locked) flags.push('locked')
+    return `${layer.id === state.active ? '* ' : '  '}${layer.id} "${layer.name}" (${flags.join(', ')})`
+  })
+  return `Layers, bottom first, * = active (${items.length} of ${state?.limit ?? '?'}):\n${rows.join('\n')}`
 }
 
 /** The swatch sheet that ships with the bundle, resolved next to this module. */
@@ -553,7 +591,7 @@ export function apply(ctx) {
   const listeners = new Map()
   /** @type {Map<string, (colors: unknown) => void>} */
   const pendingSamples = new Map()
-  /** @type {Map<string, (result: true | 'layer-unavailable') => void>} */
+  /** @type {Map<string, (receipt: { layerUnavailable: boolean, layers: object[] }) => void>} */
   const pendingDone = new Map()
   /** @type {Map<string, Promise<void>>} */
   const writeChains = new Map()
@@ -1027,7 +1065,7 @@ export function apply(ctx) {
       }
       const id = typeof payload?.id === 'string' ? payload.id : ''
       const resolve = id ? pendingDone.get(id) : undefined
-      if (resolve) resolve(payload?.layerUnavailable === true ? 'layer-unavailable' : true)
+      if (resolve) resolve({ layerUnavailable: payload?.layerUnavailable === true, layers: Array.isArray(payload?.layers) ? payload.layers : [] })
       json(res, 200, { ok: true, matched: Boolean(resolve) })
     },
   }), 'mixbox-palette: canvas done route')
@@ -1325,10 +1363,11 @@ export function apply(ctx) {
   }), 'mixbox-palette: state debug route')
 
   /**
-   * Send drawing operations to the panel of one session.
+   * Send operations to the panel of one session and wait for its receipt.
    * @param {string} sessionId - target session.
    * @param {unknown[]} ops - operations to apply.
-   * @returns {boolean} whether an open panel received them.
+   * @returns {Promise<{ layerUnavailable: boolean, layers: object[] } | false | null>} the
+   *   receipt once the canvas shows the result; false if none came in time; null if no panel is open.
    */
   async function dispatchAndWait(sessionId, ops) {
     const id = `draw-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
@@ -1461,7 +1500,7 @@ export function apply(ctx) {
   ctx.inject(['tools'], (scope) => {
     scope.tools.register({
       name: 'canvas_tools',
-      description: 'Load the optional canvas tools when you need them: "brushes" (labelled swatch sheet and one line per brush), "notes" (the shared painting memory), "sample" (exact pixel colours). A loaded tool is available from your next step, so load it the moment you need it. Looking and painting need no loading.',
+      description: 'Load the optional canvas tools when you need them: "layers" (add, select, reorder, hide, lock, blend layers), "brushes" (labelled swatch sheet and one line per brush), "notes" (the shared painting memory), "sample" (exact pixel colours). A loaded tool is available from your next step, so load it the moment you need it. Looking and painting need no loading.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -2070,7 +2109,7 @@ export function apply(ctx) {
             if (layerBlocked) return { text: 'Select a visible, unlocked layer before clearing.' }
             const confirmed = await dispatchAndWait(sessionId, [{ type: action, layerId }])
             if (confirmed === null) return { text: CARD_TEXT.notOpen }
-            if (confirmed === 'layer-unavailable') { lastSeen.delete(sessionId); return { text: layerChanged } }
+            if (confirmed?.layerUnavailable) { lastSeen.delete(sessionId); return { text: layerChanged } }
             if (!confirmed) {
               lastSeen.delete(sessionId)
               return { text: 'Clear requested; the panel has not confirmed the new canvas. Check with canvas_glance before painting.' }
@@ -2562,7 +2601,7 @@ export function apply(ctx) {
         }
         const acked = await dispatchAndWait(sessionId, ops.map(op => ({ ...op, layerId })))
         if (acked === null) return { text: CARD_TEXT.notOpen }
-        if (acked === 'layer-unavailable') { lastSeen.delete(sessionId); return { text: layerChanged } }
+        if (acked?.layerUnavailable) { lastSeen.delete(sessionId); return { text: layerChanged } }
         // Its own strokes are the one change it is allowed not to look at again; a timed
         // out ack means the picture may not have reached the host yet, so look next time.
         if (acked) lastSeen.set(sessionId, stampOf(snapshots.get(sessionId)))
@@ -2583,6 +2622,97 @@ export function apply(ctx) {
         return { text: `Applied ${parts.join(' and ')}. ${tail} The user can undo them.${fixed}` }
       },
     })
+
+    scope.tools.register({
+      name: 'canvas_layers',
+      description: 'Edit the layer stack with the rights the user has in the panel: select, add, duplicate, delete, move, rename, opacity, visible, locked, mix. Strokes and clear paint on the active layer. Every edit except select is one step the user can undo. canvas_state lists the layers bottom first, with the limit and the mix modes.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['edits'],
+        properties: {
+          edits: {
+            type: 'array',
+            minItems: 1,
+            maxItems: LAYER_EDITS_PER_CALL,
+            description: 'Edits applied in order. One call can add a layer, name it and set its mix: add and duplicate make the new layer active, and an edit without a layer acts on the active one.',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['action'],
+              properties: {
+                action: { type: 'string', enum: LAYER_ACTIONS },
+                layer: { type: 'integer', description: 'Layer id from canvas_state; omit for the active layer. add ignores it and adds above the active layer.' },
+                name: { type: 'string', description: 'rename: the new name, up to 64 characters.' },
+                opacity: { type: 'number', description: 'opacity: 0-1.' },
+                mix: { type: 'string', description: 'mix: how the layer meets the layers below, one of canvas_state layers.modes. push paints into the pigment below like one canvas; the others are blend modes.' },
+                to: { type: 'string', description: 'move: up, down, top, bottom, or a position where 0 is the bottom.' },
+                on: { type: 'boolean', description: 'visible / locked: the state to set.' },
+              },
+            },
+          },
+        },
+      },
+      output: {
+        schema: { type: 'object', additionalProperties: true },
+        render(_args, value) { return [{ type: 'text', text: value.text }] },
+      },
+      async execute(args, exec) {
+        const sessionId = exec?.agent?.session?.id
+        if (!sessionId) return { text: CARD_TEXT.noSession }
+        const layerState = snapshots.get(sessionId)?.meta?.layers
+        if (!layerState || !Array.isArray(layerState.items)) return { text: CARD_TEXT.notOpen }
+        const edits = Array.isArray(args?.edits) ? args.edits : []
+        if (!edits.length) return { text: 'Nothing to do: pass edits, each with an action.' }
+        if (edits.length > LAYER_EDITS_PER_CALL) return { text: `At most ${LAYER_EDITS_PER_CALL} edits per call; split them.` }
+        const modes = Array.isArray(layerState.modes) ? layerState.modes : []
+        const notes = []
+        const ops = []
+        for (const [index, edit] of edits.entries()) {
+          const action = edit?.action
+          const at = `edit ${index + 1} (${action})`
+          if (!LAYER_ACTIONS.includes(action)) return { text: `${at}: unknown action. Use one of ${LAYER_ACTIONS.join(', ')}.` }
+          if (edit.layer != null && !Number.isInteger(edit.layer)) return { text: `${at}: layer is a layer id from canvas_state.` }
+          const op = { type: 'layer', action, layer: edit.layer ?? null }
+          if (action === 'rename') {
+            if (typeof edit.name !== 'string' || !edit.name.trim()) return { text: `${at}: pass the new name.` }
+            op.value = edit.name
+          } else if (action === 'opacity') {
+            let opacity = Number(edit.opacity)
+            if (!Number.isFinite(opacity)) return { text: `${at}: pass opacity, 0-1.` }
+            // 60 means 60%: a percentage is read as one, and said so.
+            if (opacity > 1 && opacity <= 100) { notes.push(`${at}: opacity ${opacity} read as ${opacity}%`); opacity /= 100 }
+            const clamped = Math.max(0, Math.min(1, opacity))
+            if (clamped !== opacity) notes.push(`${at}: opacity clamped to ${clamped}`)
+            op.value = clamped
+          } else if (action === 'mix') {
+            if (!modes.includes(edit.mix)) return { text: `${at}: mix is one of ${modes.join(', ')}.` }
+            op.value = edit.mix
+          } else if (action === 'move') {
+            const to = String(edit.to ?? '').trim()
+            if (/^\d+$/.test(to)) op.value = Number(to)
+            else if (['up', 'down', 'top', 'bottom'].includes(to)) op.value = to
+            else return { text: `${at}: to is up, down, top, bottom or a position (0 = bottom).` }
+          } else if (action === 'visible' || action === 'locked') {
+            if (typeof edit.on !== 'boolean') return { text: `${at}: pass on: true or false.` }
+            op.value = edit.on
+          }
+          ops.push(op)
+        }
+        const receipt = await dispatchAndWait(sessionId, ops)
+        if (receipt === null) return { text: CARD_TEXT.notOpen }
+        if (!receipt) return { text: 'The panel has not confirmed the layer edits yet. Check canvas_state in a moment before relying on them.' }
+        const after = snapshots.get(sessionId)?.meta?.layers
+        const lines = receipt.layers.map((result, index) => {
+          const what = `${index + 1}. ${result.action}`
+          if (result.ok) return `${what}: done${result.action === 'add' || result.action === 'duplicate' ? ` (new layer ${result.layer}, now active)` : ''}.`
+          return `${what}: not done, ${layerRefusal(result.reason, after ?? layerState)}.`
+        })
+        if (receipt.layers.length < ops.length) lines.push(`${ops.length - receipt.layers.length} edit(s) never ran: the panel closed or stopped.`)
+        const fixed = notes.length ? `\nCorrected: ${notes.join('; ')}.` : ''
+        return { text: `${lines.join('\n')}\n${describeLayers(after ?? layerState)}${fixed}` }
+      },
+    }, { when: whenToolGroupLoaded('layers') })
 
     scope.tools.register({
       name: 'canvas_sample',

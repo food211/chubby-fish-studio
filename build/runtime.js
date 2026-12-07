@@ -528,6 +528,8 @@ __MPX_VENDOR__
         let applied = 0;
         let agentMutated = false;
         let layerUnavailable = false;
+        // One entry per layer edit, sent back with the receipt.
+        const layerResults = [];
         for (const op of ops) {
           if (controller.closed) break;
           if (!op || typeof op.type !== 'string') continue;
@@ -559,6 +561,10 @@ __MPX_VENDOR__
                 applied += 1;
                 agentMutated = true;
               } else layerUnavailable = true;
+            } else if (op.type === 'layer') {
+              const result = applyLayerEdit(controller, op);
+              layerResults.push(result);
+              if (result.ok) { applied += 1; agentMutated = true; }
             } else if (op.type === 'sample') {
               // Answer the host's pixel probe on the channel it is waiting on.
               const colors = controller.api.sample(op.points || []);
@@ -573,7 +579,7 @@ __MPX_VENDOR__
               await fetch('/mpx/canvas/done', {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ sessionId: controller.sessionId, id: op.id, layerUnavailable }),
+                body: JSON.stringify({ sessionId: controller.sessionId, id: op.id, layerUnavailable, layers: layerResults }),
               }).catch(() => {});
             } else if (op.type === 'render') {
               // Answer a glance or a zoom: the host decides the size, the panel renders it.
@@ -633,6 +639,30 @@ __MPX_VENDOR__
         return true;
       });
       controller.opChain = next;
+    }
+
+    /**
+     * One layer edit from the agent, under the same rules as the panel's buttons. The
+     * layer defaults to the active one at the time the edit runs, so an edit after an
+     * add in the same call lands on the new layer; a move takes up, down, top, bottom
+     * or a position (0 = bottom).
+     * @returns {{ action: string, layer?: number, ok: boolean, reason?: string }} the outcome.
+     */
+    function applyLayerEdit(controller, op) {
+      const state = controller.api.state().layers;
+      if (!state) return { action: op.action, ok: false, reason: 'busy' };
+      const id = op.layer == null ? state.active : op.layer;
+      let value = op.value;
+      if (op.action === 'move') {
+        const index = state.items.findIndex((item) => item.id === id);
+        const named = { up: index + 1, down: index - 1, top: state.items.length - 1, bottom: 0 };
+        if (typeof value === 'string' && value in named) value = named[value];
+      }
+      const reason = controller.api.layerEditProblem(op.action, id, value);
+      if (reason) return { action: op.action, layer: id, ok: false, reason };
+      // The rule check and the edit share one rule set; a refusal here would be a bug, so say so.
+      if (!controller.api.layerEdit(op.action, id, value)) return { action: op.action, layer: id, ok: false, reason: 'refused' };
+      return { action: op.action, layer: op.action === 'add' || op.action === 'duplicate' ? controller.api.state().layers.active : id, ok: true };
     }
 
     function startSync(controller, sessionId, ctx) {

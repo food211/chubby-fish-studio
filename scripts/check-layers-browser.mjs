@@ -16,8 +16,9 @@ const work = await mkdtemp(join(tmpdir(), 'cfs-layers-'))
 process.env.DSH_HOME = work
 const { apply } = await import('../index.js')
 const routes = new Map()
+const tools = new Map()
 const scope = {
-  tools: { register() {} }, skills: { register() {} }, systemPrompt: { section() {} },
+  tools: { register: definition => tools.set(definition.name, definition) }, skills: { register() {} }, systemPrompt: { section() {} },
   get() {}, effect: fn => fn(),
 }
 let disposeHost
@@ -412,9 +413,7 @@ try {
   await edit('visible', legacyLayer)
   await ui('mix').selectOption('push')
   assert.deepEqual(await shownAt(350, 400), swatch.slice(0, 3))
-  assert(await page.evaluate(() => {
-    try { studio.api.layerEdit('mix', studio.api.state().layers.active, 'vivid'); return false } catch { return true }
-  }))
+  assert.equal(await page.evaluate(() => studio.api.layerEdit('mix', studio.api.state().layers.active, 'vivid')), false)
 
   // Switching layers does not change the picture: a translucent stroke looks the
   // same whether its layer is active or composited from below.
@@ -527,6 +526,44 @@ try {
   // The layer cap is the same for the panel and the host project check.
   while ((await state()).items.length < 32) assert(await edit('add', (await state()).active))
   assert.equal(await edit('add', (await state()).active), false)
+
+  // The agent edits layers with the panel's rights, over the same op channel and the
+  // same rules, and every edit but select is one undo step.
+  await boot('agent-layers')
+  assert(await run(() => pushTestStudio()))
+  const layersTool = (edits) => tools.get('canvas_layers').execute({ edits }, { agent: { session: { id: 'agent-layers' } } })
+  const base = (await state()).active
+  let said = await layersTool([{ action: 'add' }, { action: 'rename', name: '人物' },
+    { action: 'mix', mix: 'multiply' }, { action: 'opacity', opacity: 60 }])
+  let layers = await state()
+  const figure = layers.active
+  const figureLayer = layers.items.find(layer => layer.id === figure)
+  assert.notEqual(figure, base)
+  assert.deepEqual([figureLayer.name, figureLayer.mix, figureLayer.opacity], ['人物', 'multiply', 0.6], said.text)
+  assert(said.text.includes('read as 60%') && said.text.includes(`* ${figure} "人物"`), said.text)
+  // The agent's strokes land on the layer it made active.
+  assert((await brush('#1155cc', 90, [[200, 200], [300, 200]])).ok)
+  assert((await raster(250, 200))[3] > 0)
+  said = await layersTool([{ action: 'locked', on: true }, { action: 'delete' }, { action: 'visible', on: false }])
+  layers = await state()
+  assert(layers.items.find(layer => layer.id === figure).locked && !layers.items.find(layer => layer.id === figure).visible, said.text)
+  assert.equal(layers.items.length, 2)
+  assert(/2\. delete: not done, the layer is locked/.test(said.text), said.text)
+  // A legacy mode the panel does not offer is refused before anything is sent.
+  said = await layersTool([{ action: 'mix', mix: 'km' }])
+  assert(said.text.startsWith('edit 1 (mix): mix is one of push,'), said.text)
+  said = await layersTool([{ action: 'move', layer: figure, to: 'bottom' }, { action: 'select', layer: base }])
+  layers = await state()
+  assert.deepEqual([layers.items[0].id, layers.active], [figure, base], said.text)
+  await run(() => studio.api.undo())
+  assert.equal((await state()).items[0].id, base)
+  await run(() => studio.api.undo())
+  assert.equal((await state()).items.find(layer => layer.id === figure).visible, true)
+  // The cap: the reply says how many layers there are and what to do.
+  said = await layersTool(Array.from({ length: 16 }, () => ({ action: 'add' })))
+  said = await layersTool(Array.from({ length: 16 }, () => ({ action: 'add' })))
+  assert.equal((await state()).items.length, 32)
+  assert(said.text.includes('the canvas holds the most layers it can (32 of 32)'), said.text)
 
   assert.deepEqual(errors, [])
   console.log('WebGL layer checks passed', { blue, first, edge, yellow, normal, km, onWhite, wet })

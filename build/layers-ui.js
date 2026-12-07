@@ -72,7 +72,7 @@
         if (missing.length) throw new Error('Layer panel lacks names for mix modes: ' + missing.join(', '));
         const rgbTitle = word('Strokes mix as pigment within this layer; the layer is blended onto the layers below (paper included)',
           '本层内的笔触照常按颜料混色；整层再按这个模式叠到下方图层（含纸面）上');
-        const legacy = ['km', 'normal'];
+        const legacy = api.layerLegacyMixModes();
         if (!modes.includes('push')) throw new Error('Layer runtime lacks the push mode the panel treats as Normal');
         return {
           offered: Object.keys(names).filter(mode => !legacy.includes(mode) && modes.includes(mode)),
