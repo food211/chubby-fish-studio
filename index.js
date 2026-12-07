@@ -71,11 +71,19 @@ const DEBUG_PATH = '/mpx/canvas/debug'
 const RATIO_SLACK = 0.25
 /** Whether one number could have been meant as a fraction of the canvas. */
 const withinRatioBand = (value) => Number.isFinite(value) && Math.abs(value) <= 1 + RATIO_SLACK
+/**
+ * The most points one selection outline may hold, after its curves are sampled and its
+ * edge is wobbled. The browser rasterises the outline, so this only keeps the stored
+ * canvas state small; a whole-canvas outline with a busy curved edge stays far below it.
+ * @type {number}
+ */
+const MASK_POINT_LIMIT = 4096
 /** Clamp, but leave NaN alone so the caller's own validation can still see it. */
 const clampIntoRange = (value, low, high) => (Number.isFinite(value) ? Math.min(high, Math.max(low, value)) : value)
 
 import { createHash, randomUUID } from 'node:crypto'
 import { polygonFill } from './polygon-fill.js'
+import { closedOutline, parsePath } from './outline-path.js'
 import { LAYER_LIMIT, createLayerStore, isLayerHash, manifestProblem, namesIn, pictureType } from './layer-store.js'
 import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
@@ -1757,7 +1765,8 @@ export function apply(ctx) {
       parameters: {type:'object',additionalProperties:false,properties:{
         action:{type:'string',enum:['set','clear','status']},
         rect:{type:'array',items:{type:'number'},description:'[x1,y1,x2,y2], opposite corners'},
-        polygon:{type:'array',items:{type:'array',items:{type:'number'}},description:'3–48 outline vertices, e.g. [[100,100],[200,120],[150,180]]'},
+        polygon:{type:'array',items:{type:'array',items:{type:'number'}},description:'Straight-edged outline vertices, e.g. [[100,100],[200,120],[150,180]]'},
+        path:{type:'string',description:'An outline with curves, written like a filled path: x,y vertices joined by straight segments, q and c curves, optional final z. Example: 100,150 q 130,70 200,120 c 185,145 145,185 100,150'},
         unit:{type:'string',enum:['pixels','ratio']},
         jitter:{type:'number',minimum:0,maximum:20,description:'Edge wobble in canvas pixels, default 1. Use 0 for a precise edge.'}
       }},
@@ -1769,38 +1778,44 @@ export function apply(ctx) {
         const action = args.action || 'status'
         if (action === 'status') return {text:JSON.stringify({unit:'ratio',polygon:entry.meta?.mask || null})}
         let mask = null
+        let pulled = false
         if (action === 'set') {
-          let vertices = args.polygon
-          if (args.rect && !vertices && args.rect.length === 4) {
-            const [x,y,r,b] = args.rect
-            vertices = [[x,y],[r,y],[r,b],[x,b]]
-          } else if (args.rect) return {text:'Supply one rect or polygon.'}
-          if (!Array.isArray(vertices) || vertices.length<3 || vertices.length>48 || !vertices.every(p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite))) return {text:'Expected 3–48 finite coordinate pairs.'}
+          const shapes = ['rect','polygon','path'].filter((key) => args[key] !== undefined)
+          if (shapes.length !== 1) return {text:'Supply exactly one of rect, polygon or path.'}
           const {width,height} = entry.meta?.canvas || {}
           if (!width || !height) return {text:'Canvas dimensions unavailable.'}
-          const ratio = args.unit === 'ratio' || (!args.unit && vertices.every(p=>p.every(withinRatioBand)))
-          // A vertex outside the canvas is pulled onto the edge instead of being an error:
-          // a selection that overshoots means "to the edge", which is what a clamped vertex
-          // already says.
-          let clamped = 0
-          const pts = vertices.map(([x,y])=>{
-            const px = ratio ? x*width : x
-            const py = ratio ? y*height : y
-            const bounded = [clampIntoRange(px,0,width), clampIntoRange(py,0,height)]
-            if (bounded[0]!==px || bounded[1]!==py) clamped += 1
+          const toPixels = (coords) => {
+            const ratio = args.unit === 'ratio' || (!args.unit && coords.every(p=>p.every(withinRatioBand)))
+            return ratio ? coords.map(([x,y])=>[x*width,y*height]) : coords
+          }
+          let outline
+          try {
+            if (args.path !== undefined) outline = closedOutline(args.path, toPixels)
+            else {
+              const vertices = args.rect ? (args.rect.length === 4 ? [[args.rect[0],args.rect[1]],[args.rect[2],args.rect[1]],[args.rect[2],args.rect[3]],[args.rect[0],args.rect[3]]] : null) : args.polygon
+              if (!Array.isArray(vertices) || vertices.length<3 || !vertices.every(p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite))) throw Error(args.rect ? 'Expected rect as [x1,y1,x2,y2].' : 'Expected at least 3 finite coordinate pairs.')
+              outline = toPixels(vertices)
+            }
+          } catch (error) {
+            return {text:'Selection not set: ' + error.message}
+          }
+          // An outline that overshoots the canvas means "to the edge", which is what pulling
+          // it onto the edge already says.
+          const pts = outline.map(([x,y])=>{
+            const bounded = [clampIntoRange(x,0,width), clampIntoRange(y,0,height)]
+            if (bounded[0]!==x || bounded[1]!==y) pulled = true
             return bounded
           })
           const area = pts.reduce((sum,p,i)=>{const q=pts[(i+1)%pts.length];return sum+p[0]*q[1]-p[1]*q[0]},0)
           if (Math.abs(area)<1) return {text:'The selection must enclose an area.'}
           const amount = Math.max(0, Math.min(20, args.jitter ?? 1))
-          const closed = [...pts,pts[0]]
-          const perimeter = pts.reduce((n,p,i)=>n+Math.hypot(p[0]-closed[i+1][0],p[1]-closed[i+1][1]),0)
-          const edge = wobble(closed,amount,false,perimeter/(64-pts.length)).slice(0,-1)
+          const edge = wobble([...pts,pts[0]],amount,false).slice(0,-1)
+          if (edge.length > MASK_POINT_LIMIT) return {text:`Selection not set: the outline came to ${edge.length} points, over the ${MASK_POINT_LIMIT} a selection holds. Use fewer curves or a smaller jitter.`}
           mask=edge.map(([x,y])=>[Math.max(0,Math.min(1,x/width)),Math.max(0,Math.min(1,y/height))])
         } else if (action !== 'clear') return {text:'Expected set, clear or status.'}
         const ok = await dispatchAndWait(sessionId,[{type:'mask',mask}])
         if (!ok || JSON.stringify(snapshots.get(sessionId)?.meta?.mask ?? null)!==JSON.stringify(mask)) return {text:'Selection change not confirmed; inspect canvas_mask status.'}
-        const fixed = clamped ? ` ${clamped} vertex/vertices were outside the canvas and were pulled onto the edge.` : ''
+        const fixed = pulled ? ' Part of the outline was outside the canvas and was pulled onto the edge.' : ''
         return {text: (mask ? 'Selection active. Brush and smudge are clipped to the displayed boundary.' : 'Selection cleared.') + fixed}
       }
     })
@@ -2223,105 +2238,6 @@ export function apply(ctx) {
           return number
         }
 
-        /**
-         * Sample one quadratic Bézier.
-         * @param {number[]} from - start point.
-         * @param {number[]} control - the single control point.
-         * @param {number[]} to - end point.
-         * @param {number} steps - segments to sample.
-         * @returns {number[][]} points after `from`, ending on `to`.
-         */
-        const sampleQuadratic = (from, control, to, steps) => {
-          const out = []
-          for (let step = 1; step <= steps; step += 1) {
-            const t = step / steps
-            const u = 1 - t
-            out.push([
-              u * u * from[0] + 2 * u * t * control[0] + t * t * to[0],
-              u * u * from[1] + 2 * u * t * control[1] + t * t * to[1],
-              ...([from,control,to].some(p=>p.length>2) ? [u*u*(from[2]??1)+2*u*t*(control[2]??1)+t*t*(to[2]??1)] : []),
-            ])
-          }
-          return out
-        }
-
-        /**
-         * Sample one cubic Bézier.
-         * @param {number[]} from - start point.
-         * @param {number[]} controlA - first control point.
-         * @param {number[]} controlB - second control point.
-         * @param {number[]} to - end point.
-         * @param {number} steps - segments to sample.
-         * @returns {number[][]} points after `from`, ending on `to`.
-         */
-        const sampleCubic = (from, controlA, controlB, to, steps) => {
-          const out = []
-          for (let step = 1; step <= steps; step += 1) {
-            const t = step / steps
-            const u = 1 - t
-            out.push([
-              u * u * u * from[0] + 3 * u * u * t * controlA[0] + 3 * u * t * t * controlB[0] + t * t * t * to[0],
-              u * u * u * from[1] + 3 * u * u * t * controlA[1] + 3 * u * t * t * controlB[1] + t * t * t * to[1],
-              ...([from,controlA,controlB,to].some(p=>p.length>2) ? [u*u*u*(from[2]??1)+3*u*u*t*(controlA[2]??1)+3*u*t*t*(controlB[2]??1)+t*t*t*(to[2]??1)] : []),
-            ])
-          }
-          return out
-        }
-
-        /**
-         * Turn one stroke's `path` string into points.
-         *
-         * Tokens are `x,y` or `x,y:pressure`, separated by spaces. A lone `q` or `c` puts
-         * the next two (or three) points into a quadratic (or cubic) Bézier that starts at
-         * the point before it, so a curve costs three or four points instead of a dense
-         * polyline — which is both easier to get right and cheaper to send.
-         * @param {unknown} text - the path string.
-         * @returns {{ points: number[][], curved: boolean }} parsed path and whether Bézier commands were used.
-         */
-        // Linear interpolation error is bounded by max |B''| / (8 * steps²).
-        function curveSteps(control) {
-          let bend = 0
-          for (let i = 2; i < control.length; i++) {
-            const [a,b,c] = control.slice(i-2, i+1)
-            bend = Math.max(bend, Math.hypot(a[0]-2*b[0]+c[0], a[1]-2*b[1]+c[1]))
-          }
-          const degree = control.length - 1
-          return Math.min(512, Math.max(2, Math.ceil(Math.sqrt(bend * degree * (degree-1) / 2))))
-        }
-        const parsePath = (text, pixelCurves = false) => {
-          if (typeof text !== 'string') return { points: [], curved: false }
-          const points = []
-          let pending = []
-          let curved = false
-          let mode = 'line'
-          for (const token of text.trim().split(/[\s;]+/)) {
-            if (!token) continue
-            const lower = token.toLowerCase()
-            if (lower === 'z' && points.length) { points.push(points[0]); continue }
-            if (lower === 'm' || lower === 'l') { mode = 'line'; pending = []; continue }
-            if (lower === 'q') { mode = 'q'; pending = []; curved = true; continue }
-            if (lower === 'c') { mode = 'c'; pending = []; curved = true; continue }
-            const [pair, pressure] = token.split(':')
-            const [x, y] = pair.split(',')
-            const point = [Number(x), Number(y)]
-            if (pressure !== undefined && pressure !== '') point.push(Number(pressure))
-            if (!Number.isFinite(point[0]) || !Number.isFinite(point[1])) continue
-            if (mode === 'line') { points.push(point); continue }
-            pending.push(point)
-            const from = points[points.length - 1]
-            if (!from) continue
-            if (mode === 'q' && pending.length === 2) {
-              points.push(...sampleQuadratic(from, pending[0], pending[1], pixelCurves ? curveSteps([from,...pending]) : 12))
-              pending = []
-              mode = 'line'
-            } else if (mode === 'c' && pending.length === 3) {
-              points.push(...sampleCubic(from, pending[0], pending[1], pending[2], pixelCurves ? curveSteps([from,...pending]) : 16))
-              pending = []
-              mode = 'line'
-            }
-          }
-          return { points, curved }
-        }
 
         /**
          * Round the corners of a polyline with Chaikin's algorithm, so three or four
@@ -2524,32 +2440,12 @@ export function apply(ctx) {
           if (typeof stroke.path !== 'string' || stroke.points || stroke.polygon || stroke.ellipse) {
             throw Error('Use fill: true with one path string.')
           }
-          const tokens = stroke.path.trim().split(/[\s;]+/)
-          if (/^m$/i.test(tokens[0])) tokens.shift()
-          if (/^z$/i.test(tokens.at(-1))) tokens.pop()
-          const coords = []
-          let needed = 0
-          for (const token of tokens) {
-            if (/^[qlc]$/i.test(token)) {
-              if (!coords.length || needed) throw Error('Incomplete segment in filled path.')
-              needed = { l:1, q:2, c:3 }[token.toLowerCase()]
-            } else {
-              const pair = token.split(',')
-              if (pair.length !== 2 || pair.some(n => !n || !Number.isFinite(Number(n)))) throw Error('Expected x,y in filled path.')
-              coords.push(pair.map(Number))
-              if (needed) needed--
-            }
-          }
-          if (needed || coords.length < 3) throw Error('A filled outline needs a complete curve or at least three vertices.')
-          const ratio = stroke.unit === 'ratio' || (!stroke.unit && looksLikeFractions(coords))
-          if (ratio && (!canvasWidth || !canvasHeight)) throw Error('Look at the canvas first to get its size.')
-          let index = 0
-          const path = tokens.map(token => {
-            if (!token.includes(',')) return token
-            const [x,y] = coords[index++]
-            return ratio ? [x*canvasWidth,y*canvasHeight].join(',') : token
-          }).join(' ')
-          return { ...stroke, path: undefined, unit: 'pixels', polygon: parsePath(path, true).points }
+          const polygon = closedOutline(stroke.path, (coords) => {
+            const ratio = stroke.unit === 'ratio' || (!stroke.unit && looksLikeFractions(coords))
+            if (ratio && (!canvasWidth || !canvasHeight)) throw Error('Look at the canvas first to get its size.')
+            return ratio ? coords.map(([x, y]) => [x * canvasWidth, y * canvasHeight]) : coords
+          })
+          return { ...stroke, path: undefined, unit: 'pixels', polygon }
         }
         try {
           strokes = strokes.map(filledPath)

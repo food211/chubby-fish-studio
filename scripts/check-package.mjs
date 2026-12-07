@@ -70,8 +70,10 @@ export async function run() {
   g.check(Array.isArray(mod.inject) && mod.inject.includes('webServer'), 'host: declares inject', String(mod.inject))
 
   const covered = (file) => (pkg.files || []).some((entry) => file === entry || file.startsWith(entry.replace(/\/\*.*$/, '') + '/'))
+  // Every module the host imports ships with it, so a new one cannot be left out.
+  const hostModules = [...read('index.js').matchAll(/^import .* from '\.\/([^']+)'/gm)].map((match) => match[1])
   const required = [
-    'index.js', 'client.js', 'polygon-fill.js', 'layer-store.js', 'cordis.patch.yml', 'icon.svg',
+    'index.js', 'client.js', ...hostModules, 'cordis.patch.yml', 'icon.svg',
     'locale/en.json', 'locale/zh.json', 'docs/DETAIL.md', 'docs/DETAIL.zh.md',
     'docs/preview.svg', 'skills/canvas-studio/SKILL.md',
   ]

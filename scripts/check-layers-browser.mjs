@@ -617,6 +617,27 @@ try {
   await run(() => studio.api.undo())
   assert.equal((await state()).items.length, 32)
 
+  // A selection reads the same curved path as a filled shape. A circle of four curves
+  // comes to far more points than a shader loop over vertices could hold, and strokes
+  // stay inside the curve, not inside its bounding box.
+  const maskTool = (args) => tools.get('canvas_mask').execute(args, { agent: { session: { id: 'agent-layers' } } })
+  await layersTool([{ action: 'select', layer: base }, { action: 'add', name: '选区' }])
+  said = await maskTool({ action: 'set',
+    path: '300,200 c 366,200 420,254 420,320 c 420,386 366,440 300,440 c 234,440 180,386 180,320 c 180,254 234,200 300,200 z' })
+  assert(said.text.startsWith('Selection active'), said.text)
+  assert((await run(() => studio.api.state().mask)).length > 64)
+  assert((await brush('#1155cc', 100, [[100, 320], [500, 320]], { size: 60 })).ok)
+  assert((await brush('#1155cc', 100, [[100, 225], [500, 225]], { size: 30 })).ok)
+  assert((await raster(300, 320))[3] > 0)
+  assert((await raster(300, 225))[3] > 0)
+  for (const [x, y] of [[140, 320], [470, 320], [200, 225], [400, 225]]) assert.equal((await raster(x, y))[3], 0, `${x},${y} is outside the curve`)
+  said = await maskTool({ action: 'set', path: '300,200 q 400,300' })
+  assert(said.text.startsWith('Selection not set: '), said.text)
+  said = await maskTool({ action: 'clear' })
+  assert.equal(said.text, 'Selection cleared.')
+  assert((await brush('#1155cc', 100, [[100, 225], [500, 225]], { size: 30 })).ok)
+  assert((await raster(200, 225))[3] > 0)
+
   // A page that hides saves at once instead of after the pause: closing comes next.
   assert(await run(() => pushTestStudio()))
   const agentDisk = join(work, 'canvas-state', 'agent-layers.json')
