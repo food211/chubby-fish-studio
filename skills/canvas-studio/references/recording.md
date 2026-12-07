@@ -26,18 +26,3 @@
 没勾 WebM 时，其他格式都转成功后才删掉原片；有任何一种转换失败，原片会留下，结果里会报告哪种失败。
 
 没有 ffmpeg 时不会失败，只存 WebM（没有时长索引，播放器可能显示未知时长，用 `ffmpeg -i in.webm -c copy out.webm` 修），结果里会说明 MP4 / GIF 没有生成。
-
-## 宣传用的裁剪配方
-
-README 里那段水母/头像 GIF 是这么来的（3 倍速 + 末帧停 1 秒）：
-
-```bash
-ffmpeg -y -i in.gif \
-  -vf "setpts=PTS/3,fps=12,scale=680:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=3" \
-  -final_delay 100 -loop 0 out.gif
-```
-
-- `-final_delay` 单位是 1/100 秒（100 = 停 1 秒）。
-- **别用 Pillow 改 GIF 的帧延时**：会重排调色板，文件暴涨甚至丢帧。
-- 录制器已经切掉了静止段，**不要再加 `mpdecimate`**，它会把水彩的慢渐变也吃掉。
-- 想在结尾补一帧"盖章后"的静帧：把静帧当第二路输入 `-loop 1 -t 1.5 -i still.png`，和主片 `concat` 后一起走 palette 两遍。

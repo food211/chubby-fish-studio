@@ -28,7 +28,7 @@ DSH 从 Skill 打开下列文件。独立 MCP 用 `canvas_guide` 的 `topic` 传
 | `references/tools.md` | 每把工具的用法、代价、返回、常见误用 | 不确定该调哪把 |
 | `references/parameters.md` | 笔触全部字段、合法范围、自动夹取、形状与路径写法 | 写复杂笔触或形状之前 |
 | `references/recording.md` | 录制、导出格式、GIF/视频裁剪配方、面板 ● 键 | 用户说"录下来" |
-| `references/selection.md` | `canvas_mask` 选区：矩形、多边形、抖动边 | 笔触要守在一条边界里 |
+| `references/selection.md` | `canvas_mask` 选区：矩形、多边形、曲线轮廓、抖动边 | 笔触要守在一条边界里 |
 | `references/layers.md` | `canvas_layers` 图层：分层时机、各操作、混合模式 | 要分层画、或用户提到图层 |
 | `references/pitfalls.md` | 硬约束和作画顺序（白压深、先远后近、重画…） | 每次开新画前扫一眼 |
 
@@ -38,7 +38,7 @@ DSH 从 Skill 打开下列文件。独立 MCP 用 `canvas_guide` 的 `topic` 传
 
 ## 选区
 
-`canvas_mask` 不用加载，随时可用：设一个矩形或多边形，之后的笔刷和涂抹（连软边）都只落在里面。适合笔触要守在一条边界里、边界外的东西不能碰的时候：有了选区，笔可以放开画，不用自己算坐标躲边。用完 `clear`。细节见 `references/selection.md`。
+`canvas_mask` 不用加载，随时可用：设一个矩形、多边形或带曲线的轮廓，之后的笔刷和涂抹（连软边）都只落在里面。适合笔触要守在一条边界里、边界外的东西不能碰的时候：有了选区，笔可以放开画，不用自己算坐标躲边。用完 `clear`。细节见 `references/selection.md`。
 
 ## 还有两把"内容型"工具
 
