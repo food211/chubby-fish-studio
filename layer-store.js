@@ -16,6 +16,12 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, rename, stat, unlink, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
+/**
+ * Most layers a painting may hold. The one number for the panel (built into client.js),
+ * the host's manifest check, the model's prompt and tool, and the manual
+ * (scripts/check-skill.mjs holds the manual to it).
+ */
+export const LAYER_LIMIT = 32
 /** Manifest version: layers name their picture (`layer`) instead of carrying it. */
 export const MANIFEST_VERSION = 3
 const HASH = /^[0-9a-f]{64}$/

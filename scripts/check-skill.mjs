@@ -51,6 +51,13 @@ export async function run() {
   g.check(named.length > 0, 'the index names its reference pages', String(named.length))
   const missing = named.filter((file) => !existsSync(join(base, 'references', file)))
   g.check(missing.length === 0, 'every indexed page exists', missing.join(', ') || 'all present')
+  // The manual states the layer limit in words; it must be the number the code enforces.
+  const { LAYER_LIMIT } = await import(pathToFileURL(join(ROOT, 'layer-store.js')).href)
+  const pages = [skill.content, ...named.filter((file) => existsSync(join(base, 'references', file)))
+    .map((file) => readFileSync(join(base, 'references', file), 'utf8'))]
+  const stated = pages.flatMap((text) => [...text.matchAll(/最多 (\d+) (?:个)?层/g)].map((match) => Number(match[1])))
+  g.check(stated.length >= 2 && stated.every((n) => n === LAYER_LIMIT), 'the manual states the layer limit the code enforces',
+    `limit ${LAYER_LIMIT}, manual says ${stated.join(', ') || 'nothing'}`)
   const empty = named.filter((file) => existsSync(join(base, 'references', file)) && readFileSync(join(base, 'references', file), 'utf8').trim().length < 80)
   g.check(empty.length === 0, 'no stub reference pages', empty.join(', ') || 'all have content')
   return g.results

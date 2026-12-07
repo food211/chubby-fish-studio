@@ -76,7 +76,7 @@ const clampIntoRange = (value, low, high) => (Number.isFinite(value) ? Math.min(
 
 import { createHash, randomUUID } from 'node:crypto'
 import { polygonFill } from './polygon-fill.js'
-import { createLayerStore, isLayerHash, manifestProblem, namesIn, pictureType } from './layer-store.js'
+import { LAYER_LIMIT, createLayerStore, isLayerHash, manifestProblem, namesIn, pictureType } from './layer-store.js'
 import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
@@ -187,8 +187,6 @@ function stateFileName(sessionId) {
 const MAX_BODY_BYTES = 16 * 1024 * 1024
 /** One layer picture: twice the canvas width of lossless RGBA, which noise barely compresses. */
 const LAYER_BODY_BYTES = 32 * 1024 * 1024
-// Most layers a project may hold; the panel enforces the same number (build/layers-runtime.js).
-const LAYER_LIMIT = 32
 const SNAPSHOT_TTL_MS = 30 * 60 * 1000
 
 /** Loader identity for this plugin row. */
@@ -202,7 +200,7 @@ const CANVAS_PROMPT = [
   'Look at three prices: `canvas_glance` (the whole canvas as a thumbnail — placement and big shapes), `canvas_zoom` (one rectangle in canvas fractions, enlarged — a detail for the price of the crop), `canvas_look` (full size plus brush, palette and colours — when colour or an exact edge matters, or before advising on the painting). `canvas_state` gives the same facts without a picture and is not a look.',
   'You cannot paint blind: `canvas_draw` refuses strokes until you have looked at the whole canvas this session, and again if the canvas has changed since that look (the user painted, undid, cleared, or the panel reloaded). After a refusal, look (a glance is enough), then draw — never retry it unchanged. Your own strokes and a confirmed clear let you continue painting directly.',
   '`canvas_draw` paints strokes, and also carries `smudge` plus the undo/redo/clear actions; every stroke lands in the user undo stack. Points are canvas pixels, or fractions of the canvas when every value is in 0-1 (a value a little outside, up to 1.25, still reads as a fraction and is pulled back onto the edge). Out-of-range numbers and coordinates are clamped to the nearest legal value and the reply lists what was corrected, so a stroke still paints instead of failing.',
-  'Strokes and Clear edit the active layer in canvas_state. It must be visible and unlocked. Look, zoom and sampling show the visible composite. `canvas_layers` (load the "layers" group) edits the layer stack with the same rights the user has in the panel, up to the limit canvas_state reports: add a layer before a part you may want to change on its own (a background, a figure, a wash), not one per stroke.',
+  `Strokes and Clear paint the active layer (canvas_state), which must be visible and unlocked; looks show the visible composite. At most ${LAYER_LIMIT} layers. \`canvas_layers\` (the "layers" group) edits them as the user can: give a part its own layer only if it may change alone, never one per stroke.`,
   'Keep a call to a handful of strokes, about eight: a long or wide call that gets mangled costs the whole batch, while small calls lose only their own. A path can be the compact string "0.36,0.60 0.37,0.65", sturdier for long paths, and curves are curves — "… q cx,cy x,y" is one arc.',
   'Brush widths catch people out: circle/flat/soft paint about 1x size, watercolor/dry/splatter about 2x size, and a watercolor lays down roughly half the pigment.',
   '**Before a new painting, load the `canvas-studio` skill** (the `skill` tool): it is this studio\'s manual — the working rhythm, the craft, every stroke field and shape, recording and export, selection, the known traps, and the shared painting memory. A single touch-up stroke does not need it. Everything about the studio that is long lives there or in the reference pages it indexes; this prompt only carries the rules that must never be missed.',
@@ -1500,7 +1498,7 @@ export function apply(ctx) {
   ctx.inject(['tools'], (scope) => {
     scope.tools.register({
       name: 'canvas_tools',
-      description: 'Load the optional canvas tools when you need them: "layers" (add, select, reorder, hide, lock, blend layers), "brushes" (labelled swatch sheet and one line per brush), "notes" (the shared painting memory), "sample" (exact pixel colours). A loaded tool is available from your next step, so load it the moment you need it. Looking and painting need no loading.',
+      description: 'Load the optional canvas tools when you need them: "layers" (the layer stack), "brushes" (labelled swatch sheet and one line per brush), "notes" (the shared painting memory), "sample" (exact pixel colours). A loaded tool is available from your next step, so load it the moment you need it. Looking and painting need no loading.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -2625,7 +2623,7 @@ export function apply(ctx) {
 
     scope.tools.register({
       name: 'canvas_layers',
-      description: 'Edit the layer stack with the rights the user has in the panel: select, add, duplicate, delete, move, rename, opacity, visible, locked, mix. Strokes and clear paint on the active layer. Every edit except select is one step the user can undo. canvas_state lists the layers bottom first, with the limit and the mix modes.',
+      description: `Edit layers as the user can in the panel. At most ${LAYER_LIMIT} layers. Strokes paint the active layer; every edit but select is one undo step. canvas_state lists layers bottom first and the mix modes.`,
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -2635,19 +2633,19 @@ export function apply(ctx) {
             type: 'array',
             minItems: 1,
             maxItems: LAYER_EDITS_PER_CALL,
-            description: 'Edits applied in order. One call can add a layer, name it and set its mix: add and duplicate make the new layer active, and an edit without a layer acts on the active one.',
+            description: 'Run in order. add/duplicate make the new layer active; an edit without layer acts on the active one.',
             items: {
               type: 'object',
               additionalProperties: false,
               required: ['action'],
               properties: {
                 action: { type: 'string', enum: LAYER_ACTIONS },
-                layer: { type: 'integer', description: 'Layer id from canvas_state; omit for the active layer. add ignores it and adds above the active layer.' },
-                name: { type: 'string', description: 'rename: the new name, up to 64 characters.' },
-                opacity: { type: 'number', description: 'opacity: 0-1.' },
-                mix: { type: 'string', description: 'mix: how the layer meets the layers below, one of canvas_state layers.modes. push paints into the pigment below like one canvas; the others are blend modes.' },
-                to: { type: 'string', description: 'move: up, down, top, bottom, or a position where 0 is the bottom.' },
-                on: { type: 'boolean', description: 'visible / locked: the state to set.' },
+                layer: { type: 'integer', description: 'Layer id; default active. add goes above the active layer.' },
+                name: { type: 'string', description: 'rename, up to 64 chars.' },
+                opacity: { type: 'number', description: '0-1.' },
+                mix: { type: 'string', description: 'One of canvas_state layers.modes. push mixes into the pigment below; the rest are blend modes.' },
+                to: { type: 'string', description: 'move: up, down, top, bottom, or a position (0 = bottom).' },
+                on: { type: 'boolean', description: 'visible / locked.' },
               },
             },
           },

@@ -16,6 +16,7 @@
 import { readFileSync, writeFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { LAYER_LIMIT } from '../layer-store.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PKG_ROOT = resolve(HERE, '..')
@@ -1019,7 +1020,7 @@ vendor = replaceOnce(vendor, '    painter.writeFromPixels(newPixels, newCanvasW,
     __mpxLoadActiveLayer(painter);`, 'restore resized layers')
 vendor = 'let painter = null;\n' + vendor
 vendor += '\n' + readFileSync(join(HERE, 'mask-runtime.js'), 'utf8') + '\n'
-vendor += '\n' + readFileSync(join(HERE, 'layers-runtime.js'), 'utf8') + '\n'
+vendor += '\n' + readFileSync(join(HERE, 'layers-runtime.js'), 'utf8').replace('__MPX_LAYER_LIMIT__', String(LAYER_LIMIT)) + '\n'
 vendor += API_TAIL
 
 // ------------------------------------------------------------------ css

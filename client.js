@@ -10684,6 +10684,7 @@ function __mpxCoverageShader(source) {
     return source;
 }
 
+// LAYER_LIMIT in layer-store.js, filled in by build-client.mjs.
 const __mpxLayerLimit = 32;
 // Undo keeps at most this many steps, and at most this many bytes that only the
 // history holds (pixels the current picture still shows are not counted).

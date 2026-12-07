@@ -4,7 +4,7 @@
 
 ## 先弄清现状
 
-`canvas_state` 的 `layers` 给出：`items`（从下往上）、`active`（当前层 id）、`limit`（最多几层，现在是 32）、`modes`（可选的混合模式）。
+一张画最多 32 层。`canvas_state` 的 `layers` 给出：`items`（从下往上）、`active`（当前层 id）、`limit`（就是这个上限）、`modes`（可选的混合模式）。
 
 - **落笔和清空只作用于当前层**，当前层必须可见、没锁。被拒时先看是不是锁了或藏了。
 - `canvas_glance` / `canvas_look` / `canvas_sample` 看到的是所有可见层合成后的样子。
