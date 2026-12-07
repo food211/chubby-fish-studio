@@ -1736,7 +1736,7 @@ export function apply(ctx) {
 
     scope.tools.register({
       name: 'canvas_mask',
-      description: 'Set a shared painting selection on this canvas, inspect it or clear it. Brush and smudge writes are clipped, including their soft edges. The dashed preview is not exported. Clear/undo/redo still act on the whole canvas. Selection lasts until released or the panel reloads. Jitter is sampled once when setting it.',
+      description: 'Set a shared painting selection on this canvas, inspect it or clear it. Brush and smudge writes are clipped, including their soft edges. Use it whenever strokes must stay inside a boundary and what lies outside must not be touched. The dashed preview is not exported. Clear/undo/redo still act on the whole canvas. Selection lasts until released or the panel reloads. Jitter is sampled once when setting it.',
       parameters: {type:'object',additionalProperties:false,properties:{
         action:{type:'string',enum:['set','clear','status']},
         rect:{type:'array',items:{type:'number'},description:'[x1,y1,x2,y2], opposite corners'},
