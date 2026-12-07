@@ -29,9 +29,10 @@ export function polygonFill(vertices, requestedSize) {
   if (!Clipper.Clipper.Orientation(outline)) outline.reverse()
   let size = Math.max(1, requestedSize)
   let rings = inset(outline, size * 0.45)
-  // A wide nib can erase a narrow neck on the very first inset.
+  // The caller offers the widest nib the shape could hold; narrow it until the first
+  // inset keeps the shape in one piece, so a neck is never erased.
   while (rings.length !== 1 && size > 1) {
-    size = Math.max(1, size / 2)
+    size = Math.max(1, size * 0.8)
     rings = inset(outline, size * 0.45)
   }
   const points = []

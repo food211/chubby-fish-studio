@@ -174,6 +174,7 @@ Click **the ● at the bottom left of the panel** to start / stop. When it stops
 - The layer panel: the small arrow on a layer opens its blend mode, opacity and move up, move down, duplicate, lock and delete; double-click renames, dragging reorders, the eye shows and hides. Drag the panel by its title to anywhere inside the studio; double-click the title to put it back.
 - The AI has the same layer rights as you: it can add, select, reorder, hide and lock layers and change their name, opacity and blend mode. Every step goes into the undo history, so you can take it back. It splits a part onto its own layer when that part may need changing alone, not one layer per stroke.
 - Every pause in painting saves all layers, uploading only the ones that changed; the panel tells you if a save fails. The layer panel also saves and opens `.cfs` projects. Use PNG to share the rendered painting.
+- To start over: **New canvas** at the bottom of the layer panel asks once, then replaces every layer, locked ones included, with one blank layer; a single undo brings them back. When the AI starts a new canvas it too gets a warning first and has to confirm.
 
 ## Known limitations
 

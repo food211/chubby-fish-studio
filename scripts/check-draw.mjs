@@ -12,6 +12,7 @@ import { ROOT, group } from './lib.mjs'
 
 export async function run() {
   const g = group('draw')
+  const PIXEL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
   const routes = new Map()
   const tools = new Map()
   const frames = []
@@ -63,34 +64,41 @@ export async function run() {
   routes.get('/mpx/canvas/stream')(streamReq, streamRes)
   await request('/mpx/canvas/push', 'POST', {
     sessionId: 'check',
-    png: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    png: PIXEL,
     meta: { canvas: { width: 680, height: 572 } },
   })
   const exec = { agent: { session: { id: 'check' } } }
   await tools.get('canvas_look').execute({}, exec)
 
+  // Play the panel: confirm each batch and paint back each render the tool asks for.
   const draw = async (args) => {
     frames.length = 0
-    const pending = tools.get('canvas_draw').execute(args, exec)
-    let ackId
-    for (let tick = 0; tick < 400 && !ackId; tick += 1) {
+    let settled = false
+    const pending = tools.get('canvas_draw').execute(args, exec).finally(() => { settled = true })
+    const answered = new Set()
+    let acked = false
+    for (let tick = 0; tick < 400 && !settled; tick += 1) {
       await new Promise((resolve) => setImmediate(resolve))
       for (const frame of frames) {
         const match = /data: (.*)\n\n/s.exec(frame)
         if (!match) continue
-        for (const op of JSON.parse(match[1]).ops) if (op.type === 'flush-ack') ackId = op.id
+        for (const op of JSON.parse(match[1]).ops) {
+          if (!op.id || answered.has(op.id)) continue
+          answered.add(op.id)
+          if (op.type === 'flush-ack') { acked = true; await request('/mpx/canvas/done', 'POST', { sessionId: 'check', id: op.id }) }
+          if (op.type === 'render') await request('/mpx/canvas/render', 'POST', { id: op.id, png: PIXEL })
+        }
       }
     }
-    if (!ackId) throw new Error('the tool never asked for an ack')
-    await request('/mpx/canvas/done', 'POST', { sessionId: 'check', id: ackId })
+    if (!acked) throw new Error('the tool never asked for an ack')
     const result = await pending
     const ops = []
     for (const frame of frames) {
       const match = /data: (.*)\n\n/s.exec(frame)
       if (!match) continue
-      for (const op of JSON.parse(match[1]).ops) if (op.type === 'stroke') ops.push(op)
+      for (const op of JSON.parse(match[1]).ops) if (op.type === 'stroke' || op.type === 'undo' || op.type === 'redo') ops.push(op)
     }
-    return { text: result.text, ops }
+    return { text: result.text, image: result.image, ops }
   }
 
   const inside = (points) => points.every(([x, y]) => x >= 0 && y >= 0 && x <= 680 && y <= 572)
@@ -122,14 +130,17 @@ export async function run() {
   const pressures = pressure.ops.flatMap((entry) => entry.points).filter((point) => point.length > 2).map((point) => point[2])
   g.check(pressures.every((value) => value >= 0 && value <= 1), 'pressure clamps into 0-1', pressures.join('/'))
 
-  // A brush wider than a small ellipse shrinks to fit instead of laying a dab bigger
-  // than the shape; a wet brush spreads twice as far, so it shrinks twice as much.
+  // A filled ellipse sizes its own brush: it reaches half the shorter radius, whatever
+  // size was asked, and its path stays inside the ellipse shrunk by that reach.
   const dot = await draw({ strokes: [{ ellipse: [300, 300, 6, 8], unit: 'pixels', brushType: 'circle', size: 44 }] })
-  g.check(dot.ops.length === 1 && dot.ops[0].size === 12, 'a round brush shrinks to fit a small ellipse', String(dot.ops[0]?.size))
-  const wetDot = await draw({ strokes: [{ ellipse: [300, 300, 6, 8], unit: 'pixels', brushType: 'watercolor', size: 44 }] })
-  g.check(wetDot.ops[0]?.size === 6, 'a wet brush shrinks to half that', String(wetDot.ops[0]?.size))
-  const glow = await draw({ strokes: [{ ellipse: [300, 300, 160, 90], unit: 'pixels', brushType: 'soft', size: 40 }] })
-  g.check(glow.ops[0]?.size === 40, 'a brush that fits keeps its size', String(glow.ops[0]?.size))
+  g.check(dot.ops.length === 1 && Math.abs(dot.ops[0].size - 3 / 0.9) < 1e-9, 'a big brush shrinks to a small ellipse', String(dot.ops[0]?.size))
+  const glow = await draw({ strokes: [{ ellipse: [300, 300, 160, 90], unit: 'pixels', brushType: 'soft', size: 4 }] })
+  g.check(Math.abs(glow.ops[0]?.size - 45 / 0.8) < 1e-9, 'a thin brush widens, so a wash is not rings of passes', String(glow.ops[0]?.size))
+  const reach = 45
+  g.check(glow.ops[0].points.every(([x, y]) => ((x - 300) / (160 - reach)) ** 2 + ((y - 300) / (90 - reach)) ** 2 <= 1 + 1e-6),
+    'the brush centre stays a reach inside the rim')
+  const square = await draw({ strokes: [{ polygon: [[100, 100], [200, 100], [200, 200], [100, 200]], unit: 'pixels', brushType: 'watercolor', size: 6 }] })
+  g.check(square.ops[0]?.size === 25, 'a polygon fill sizes its brush from the shape too', String(square.ops[0]?.size))
 
   // One stroke as written is one undo step: the outline and the mirror copy join it.
   const outlined = await draw({ strokes: [{ ellipse: [300, 300, 30, 20], unit: 'pixels', brushType: 'circle', size: 8, outline: { color: '#1a2350', size: 3 }, mirror: 'x' }] })
@@ -139,6 +150,19 @@ export async function run() {
   g.check(rim.length > 16 && rim.every(([x, y]) => Math.abs(((x - 300) / 30) ** 2 + ((y - 300) / 20) ** 2 - 1) < 1e-6),
     'a filled ellipse takes an outline on its own contour', `${rim.length} points`)
   g.check(/Applied 1 brush stroke\(s\)/.test(outlined.text), 'the reply counts the stroke once', outlined.text)
+
+  // One call is one undo step: every stroke after the first joins it.
+  const pair = await draw({ strokes: [{ path: '0.2,0.2 0.3,0.3', size: 10 }, { path: '0.5,0.5 0.6,0.6', size: 10, mirror: 'x' }] })
+  const pairJoins = pair.ops.map((entry) => Boolean(entry.joinsPrevious))
+  g.check(JSON.stringify(pairJoins) === '[false,true,true]', 'a whole call shares one undo step', JSON.stringify(pairJoins))
+  g.check(/Applied 2 brush stroke\(s\)/.test(pair.text), 'the reply counts each stroke as written', pair.text)
+
+  // Undo takes several steps at once and hands back a look, so painting may follow.
+  const undone = await draw({ action: 'undo', steps: 3 })
+  g.check(undone.ops.filter((entry) => entry.type === 'undo').length === 3, 'undo sends the steps asked for', String(undone.ops.length))
+  g.check(/Undid 3 step/.test(undone.text) && Boolean(undone.image), 'undo replies with a fresh glance', undone.text.slice(0, 80))
+  const after = await draw({ strokes: [{ path: '0.2,0.2 0.3,0.3', size: 10 }] })
+  g.check(/Applied 1 brush/.test(after.text), 'that glance counts as a look', after.text.slice(0, 80))
 
   streamRes.emit('close')
   return g.results

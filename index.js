@@ -202,7 +202,7 @@ const CANVAS_PROMPT = [
   '`canvas_draw` paints strokes, and also carries `smudge` plus the undo/redo/clear actions; every stroke lands in the user undo stack. Points are canvas pixels, or fractions of the canvas when every value is in 0-1 (a value a little outside, up to 1.25, still reads as a fraction and is pulled back onto the edge). Out-of-range numbers and coordinates are clamped to the nearest legal value and the reply lists what was corrected, so a stroke still paints instead of failing.',
   `Strokes and Clear paint the active layer (canvas_state), which must be visible and unlocked; looks show the visible composite. At most ${LAYER_LIMIT} layers. \`canvas_layers\` (the "layers" group) edits them as the user can: give a part its own layer only if it may change alone, never one per stroke.`,
   'Keep a call to a handful of strokes, about eight: a long or wide call that gets mangled costs the whole batch, while small calls lose only their own. A path can be the compact string "0.36,0.60 0.37,0.65", sturdier for long paths, and curves are curves — "… q cx,cy x,y" is one arc.',
-  'Brush widths catch people out: circle/flat/soft paint about 1x size, watercolor/dry/splatter about 2x size, and a watercolor lays down roughly half the pigment.',
+  'Brush widths catch people out: a line comes out about 1.5-2x the size wide on every brush except flat (about 1x across its narrow side), and a watercolor lays down roughly half the pigment.',
   '**Before a new painting, load the `canvas-studio` skill** (the `skill` tool): it is this studio\'s manual — the working rhythm, the craft, every stroke field and shape, recording and export, selection, the known traps, and the shared painting memory. A single touch-up stroke does not need it. Everything about the studio that is long lives there or in the reference pages it indexes; this prompt only carries the rules that must never be missed.',
   'When the user asks for help with painting, look first, name one concrete problem, and demonstrate with one short stroke instead of a long description.',
   'The panel may start a turn when it decides the painting changed enough: treat that as an invitation to look and say one useful sentence, not to re-describe the canvas. Start with `canvas_glance` — the thumbnail is what that invitation is worth; only look closer on your own judgement when the thumbnail genuinely cannot answer the question.',
@@ -243,7 +243,7 @@ function layerRefusal(reason, state) {
   switch (reason) {
     case 'limit': return `the canvas holds the most layers it can (${state.items?.length ?? '?'} of ${state.limit ?? '?'}); delete one first`
     case 'last-layer': return 'the last layer cannot be deleted'
-    case 'locked': return 'the layer is locked; unlock it first'
+    case 'locked': return 'a layer it would change is locked; unlock it first'
     case 'no-layer': return 'there is no layer with that id'
     case 'unchanged': return 'it is already that way'
     case 'busy': return 'the canvas was busy (a stroke, a resize or a load in progress); try again'
@@ -608,6 +608,10 @@ export function apply(ctx) {
    * @type {Map<string, string>}
    */
   const lastSeen = new Map()
+  // A fresh canvas is asked for twice: the first `new` only warns and records the picture
+  // it warned about here; `confirm` goes ahead only while that picture is still the one
+  // on the panel, so the model always knows what it is about to wipe.
+  const freshWarned = new Map()
 
   /**
    * When this agent last finished painting, per session.
@@ -679,7 +683,7 @@ export function apply(ctx) {
     if (!entry) return CARD_TEXT.notOpen
     const seen = lastSeen.get(sessionId)
     if (!seen) {
-      return 'Not painted: you have not looked at this canvas in this session. Call canvas_glance (a cheap thumbnail) or canvas_look first, then send the strokes again — otherwise you would be painting a picture you have never seen.'
+      return 'Not painted: you have not looked at the whole canvas since it last changed, or not at all in this session. Call canvas_glance (a cheap thumbnail) or canvas_look first, then send the strokes again; canvas_zoom alone does not count, since it shows only a part.'
     }
     if (stampOf(entry) !== seen) {
       const seconds = Math.max(1, Math.round((Date.now() - (entry.at || Date.now())) / 1000))
@@ -1596,6 +1600,46 @@ export function apply(ctx) {
       return attachments.saveImage({ data: parsed.bytes, mediaType: parsed.mediaType, name: 'canvas.webp' })
     }
 
+    /**
+     * Take a whole-canvas thumbnail and record it as the model's look.
+     * @param {string} sessionId - target session.
+     * @param {{ maxWidth?: number, scope?: string }} args - thumbnail size and crop.
+     * @returns {Promise<{ text: string, image?: object }>} the look, or why there is none.
+     */
+    async function glanceReply(sessionId, args) {
+      const maxWidth = Math.max(160, Math.min(640, Math.round(Number(args?.maxWidth) || 360)))
+      const rendered = await renderFromPanel(sessionId, { maxWidth, scope: args?.scope })
+      if (!rendered) {
+        return { text: 'The panel did not paint a thumbnail back (it is closed, or still painting). Call canvas_look for the picture the host already holds, or ask the user to keep the 肥鱼画室 panel open.' }
+      }
+      const region = args?.scope === 'content' ? rendered.region : undefined
+      // A blank canvas is a picture too: having seen it, the model may paint on it.
+      if (rendered.empty) {
+        lastSeen.set(sessionId, stampOf(snapshots.get(sessionId)))
+        return { text: 'The canvas is blank; no image returned.' }
+      }
+      const ref = await storeRender(rendered)
+      if (!ref) return { text: CARD_TEXT.noAttachments }
+      const entry = snapshots.get(sessionId)
+      if (!region) lastSeen.set(sessionId, stampOf(entry))
+      const meta = entry?.meta && typeof entry.meta === 'object' ? entry.meta : {}
+      const canvas = meta.canvas && typeof meta.canvas === 'object' ? meta.canvas : {}
+      const width = Number(canvas.width) || 0
+      const height = Number(canvas.height) || 0
+      const lines = [
+        '<path>canvas</path>',
+        `<canvas>${width}x${height} px</canvas>`,
+        `<glance>thumbnail ${ref.width}x${ref.height} px: placement and big shapes are reliable, a fine edge or an exact colour is not; call canvas_zoom on the region that matters</glance>`,
+        `<state>${compactState(meta)}</state>`,
+      ]
+      const { from, to } = region || { from: [0, 0], to: [1, 1] }
+      lines.push(`<region>from ${JSON.stringify(from)} to ${JSON.stringify(to)} (ratios on the original canvas)</region>`)
+      if (!region && width && ref.width) {
+        lines.splice(2, 0, `<scale>x ${(width / ref.width).toFixed(3)}, y ${(height / ref.height).toFixed(3)} (multiply a coordinate measured on this picture by these to get canvas coordinates)</scale>`)
+      }
+      return { text: lines.join('\n'), image: ref }
+    }
+
     scope.tools.register({
       name: 'canvas_glance',
       description: 'Cheap look: the whole canvas as a thumbnail, so placement and big shapes cost a fraction of canvas_look. It also counts as having looked, so you may draw after it. Use scope: content only when outer whitespace is irrelevant; a cropped preview does not qualify as a whole-canvas look. Follow with canvas_zoom when a detail matters.',
@@ -1621,33 +1665,7 @@ export function apply(ctx) {
       async execute(args, exec) {
         const sessionId = exec?.agent?.session?.id
         if (!sessionId) return { text: CARD_TEXT.noSession }
-        const maxWidth = Math.max(160, Math.min(640, Math.round(Number(args?.maxWidth) || 360)))
-        const rendered = await renderFromPanel(sessionId, { maxWidth, scope: args?.scope })
-        if (!rendered) {
-          return { text: 'The panel did not paint a thumbnail back (it is closed, or still painting). Call canvas_look for the picture the host already holds, or ask the user to keep the 肥鱼画室 panel open.' }
-        }
-        if (rendered.empty) return { text: 'The canvas is blank; no image returned.' }
-        const region = args?.scope === 'content' ? rendered.region : undefined
-        const ref = await storeRender(rendered)
-        if (!ref) return { text: CARD_TEXT.noAttachments }
-        const entry = snapshots.get(sessionId)
-        if (!region) lastSeen.set(sessionId, stampOf(entry))
-        const meta = entry?.meta && typeof entry.meta === 'object' ? entry.meta : {}
-        const canvas = meta.canvas && typeof meta.canvas === 'object' ? meta.canvas : {}
-        const width = Number(canvas.width) || 0
-        const height = Number(canvas.height) || 0
-        const lines = [
-          '<path>canvas</path>',
-          `<canvas>${width}x${height} px</canvas>`,
-          `<glance>thumbnail ${ref.width}x${ref.height} px: placement and big shapes are reliable, a fine edge or an exact colour is not; call canvas_zoom on the region that matters</glance>`,
-          `<state>${compactState(meta)}</state>`,
-        ]
-        const { from, to } = region || { from: [0, 0], to: [1, 1] }
-        lines.push(`<region>from ${JSON.stringify(from)} to ${JSON.stringify(to)} (ratios on the original canvas)</region>`)
-        if (!region && width && ref.width) {
-          lines.splice(2, 0, `<scale>x ${(width / ref.width).toFixed(3)}, y ${(height / ref.height).toFixed(3)} (multiply a coordinate measured on this picture by these to get canvas coordinates)</scale>`)
-        }
-        return { text: lines.join('\n'), image: ref }
+        return glanceReply(sessionId, args)
       },
     })
 
@@ -2001,16 +2019,18 @@ export function apply(ctx) {
 
     scope.tools.register({
       name: 'canvas_draw',
-      description: 'Paint on the user painting canvas through the same pigment-mixing pipeline the user paints with, or undo / redo / clear. Coordinates are canvas pixels, or 0-1 fractions of the canvas when every value is within 0-1 (measure those straight off a glance). Every change enters the user undo stack. Refuses strokes until you have looked at or cleared this session canvas, and again if the canvas changed since that look.',
+      description: 'Paint on the user painting canvas through the same pigment-mixing pipeline the user paints with, or undo / redo / clear. Coordinates are canvas pixels, or 0-1 fractions of the canvas when every value is within 0-1 (measure those straight off a glance). Each call is one step in the user undo stack, however many strokes it carries. Refuses strokes until you have looked at or cleared this session canvas, and again if the canvas changed since that look.',
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
           action: {
             type: 'string',
-            enum: ['undo', 'redo', 'clear'],
-            description: 'Run one canvas action instead of painting strokes. clear needs no permission and can be undone; check the result.',
+            enum: ['undo', 'redo', 'clear', 'new'],
+            description: 'Run one canvas action instead of painting strokes. undo takes back your last canvas_draw call whole (or the user\'s last stroke or layer edit, whichever came last) and replies with a fresh glance, which counts as your look. clear needs no permission and can be undone; check the result. new starts a fresh canvas: every layer, locked ones too, gives way to one blank layer and the selection is released, as one step that undo brings back; use it when the user asks to start over on a clean canvas. The first call only warns; repeat it with confirm: true to go ahead.',
           },
+          steps: { type: 'number', description: 'With undo or redo: how many steps, 1-20. Defaults to 1.' },
+          confirm: { type: 'boolean', description: 'With new: true to go ahead after its warning. Without that warning first, it only warns.' },
           strokes: {
             type: 'array',
             description: 'Strokes to paint, in order.',
@@ -2029,12 +2049,12 @@ export function apply(ctx) {
                 },
                 ellipse: {
                   type: 'array',
-                  description: 'Fill an ellipse instead of sweeping: [cx, cy, rx, ry] in the units of points. A brush wider than the ellipse shrinks to fit. Add ring: true, or from/to, to draw only the line instead.',
+                  description: 'Fill an ellipse instead of sweeping: [cx, cy, rx, ry] in the units of points. The brush is sized to the ellipse, so size does not apply. Add ring: true, or from/to, to draw only the line instead.',
                 },
                 ring: { type: 'boolean', description: 'With ellipse: outline it instead of filling; size is then the line width.' },
                 from: { type: 'number', description: 'With ellipse: start angle in degrees (0 = right, clockwise); with to it makes an arc.' },
                 to: { type: 'number', description: 'With ellipse: end angle in degrees.' },
-                fill: { type: 'boolean', description: 'With path: close the outline and fill it in one stroke. Mix straight segments with q and c curves; optional final z. Example: 100,150 q 130,70 200,120 c 185,145 145,185 100,150.' },
+                fill: { type: 'boolean', description: 'With path: close the outline and fill it in one stroke, with a brush sized to the shape (size does not apply). Mix straight segments with q and c curves; optional final z. Example: 100,150 q 130,70 200,120 c 185,145 145,185 100,150.' },
                 outline: {
                   type: 'object', additionalProperties: false, required: ['color', 'size'],
                   properties: { color: {type:'string', pattern:'^#[0-9a-fA-F]{6}$'}, size: {type:'number', minimum:1, maximum:600} },
@@ -2043,10 +2063,6 @@ export function apply(ctx) {
                 polygon: {
                   type: 'array',
                   description: 'Fill a polygon instead of sweeping: [[x, y], …], at least three vertices, units of points. One continuous stroke follows the outline and winds inward.',
-                },
-                seam: {
-                  type: 'number',
-                  description: 'With a filled ellipse: the angle (degrees, 0 = right) where the spiral hides its inward tail. Cosmetic only.',
                 },
                 jitter: {
                   type: 'number',
@@ -2074,7 +2090,7 @@ export function apply(ctx) {
                 usePressure: { type: 'boolean', description: 'Use the per-point pressures even when the panel pen switch is off. Pressure narrows and pales together, so look at what it gives.' },
                 pressureCurve: { type: 'string', description: 'Pressure response: linear, soft, firm (holds width, tapers late) or ink (gives way early).' },
                 color: { type: 'string', description: 'Hex colour, e.g. #3355cc; defaults to the foreground colour. An unreadable value is ignored.' },
-                size: { type: 'number', description: 'Canvas pixels, clamped to 0.5-600. About twice this wide on the wash brushes, about this wide on circle/flat/soft; defaults to the brush size.' },
+                size: { type: 'number', description: 'Canvas pixels, clamped to 0.5-600. A line comes out about 1.5-2x this wide (flat about 1x); defaults to the brush size.' },
                 strength: { type: 'number', description: 'Pigment 1-100, clamped: 100 lays solid, 20 is a stain. Defaults to the panel slider.' },
                 wetness: { type: 'number', description: 'Edge bleed 0-100, clamped: 100 bleeds, 20 holds. Defaults to the panel slider.' },
           drip: {
@@ -2087,7 +2103,7 @@ export function apply(ctx) {
             description: 'Drip density 0-2, clamped, default 1: 2 spawns drops twice as often and allows twice as many at once, 0 disables them for this stroke. Density only — it does not lengthen how far a drop runs: run length comes from the brush size (a larger brush falls harder) and from wetness, neither of which this knob touches.',
           },
                 spacing: { type: 'number', description: 'Stamp spacing 1-100 percent of the brush size, clamped; 1 with a small size is the pencil setting.' },
-                brushType: { type: 'string', description: 'watercolor bleeds and pools (~2x size wide, about half the pigment lands); circle is solid and opaque (~1x size, full colour at any size); soft is the same clean shape with a blurred rim (~1x size); flat paints blocks, or a pencil line at a small size with spacing 1 and strength 75-90; dry gives split, forking bristles (~2x size); splatter gives dots with no solid core (~2x size). Defaults to the current brush; canvas_brushes paints the swatch sheet.' },
+                brushType: { type: 'string', description: 'watercolor bleeds and pools (a line ~1.9x size wide, about half the pigment lands); circle is solid and opaque (~1.8x size, full colour at any size); soft is the same clean shape with a blurred rim (~1.6x size); flat paints blocks (~1x size across its narrow side), or a pencil line at a small size with spacing 1 and strength 75-90; dry gives split, forking bristles (~1.5x size); splatter gives dots with no solid core (~1.7x size). Defaults to the current brush; canvas_brushes paints the swatch sheet.' },
                 tool: { type: 'string', enum: ['brush', 'smudge'], description: 'brush paints (default); smudge moves existing pigment like a fingertip for blending colours or pulling streaks. A soft brush can paint a soft edge directly.' },
               },
             },
@@ -2096,7 +2112,11 @@ export function apply(ctx) {
       },
       output: {
         schema: { type: 'object', additionalProperties: true },
-        render(_args, value) { return [{ type: 'text', text: value.text }] },
+        render(_args, value) {
+          const blocks = [{ type: 'text', text: value.text }]
+          if (value.image) blocks.push({ type: 'image', attachment: value.image })
+          return blocks
+        },
       },
       async execute(args, exec) {
         const sessionId = exec?.agent?.session?.id
@@ -2109,7 +2129,36 @@ export function apply(ctx) {
         const layerBlocked = layer && (layer.locked || !layer.visible)
         const action = typeof args?.action === 'string' ? args.action : ''
         if (action) {
-          if (!['undo', 'redo', 'clear'].includes(action)) return { text: `Unknown action "${action}".` }
+          if (!['undo', 'redo', 'clear', 'new'].includes(action)) return { text: `Unknown action "${action}".` }
+          if (action === 'new') {
+            const entry = snapshots.get(sessionId)
+            if (!entry) return { text: CARD_TEXT.notOpen }
+            const stamp = stampOf(entry)
+            if (args?.confirm !== true || freshWarned.get(sessionId) !== stamp) {
+              freshWarned.set(sessionId, stamp)
+              const layers = entry.meta?.layers
+              const locked = (layers?.items ?? []).filter((item) => item?.locked).length
+              return { text: [
+                'Not done yet: a fresh canvas wipes every layer below, locked ones included, and releases the selection, leaving one blank layer. The user can undo it, but do it only when they asked to start over.',
+                describeLayers(layers ?? {}),
+                locked ? `${locked} of them locked: the user protected those on purpose.` : '',
+                'To go ahead, call canvas_draw again with action "new" and confirm: true.',
+              ].filter(Boolean).join('\n') }
+            }
+            freshWarned.delete(sessionId)
+            lastSeen.delete(sessionId)
+            const receipt = await dispatchAndWait(sessionId, [{ type: 'layer', action: 'reset', value: true }])
+            if (receipt === null) return { text: CARD_TEXT.notOpen }
+            if (!receipt) return { text: 'Asked for a fresh canvas; the panel has not confirmed it. Check with canvas_glance before painting.' }
+            const result = receipt.layers?.[0]
+            if (!result?.ok && result?.reason !== 'unchanged') {
+              return { text: `No fresh canvas: ${layerRefusal(result?.reason ?? 'busy', snapshots.get(sessionId)?.meta?.layers ?? {})}.` }
+            }
+            // Sent after the reset succeeded, so a refused reset keeps its selection too.
+            dispatch(sessionId, [{ type: 'mask', mask: null }])
+            lastSeen.set(sessionId, stampOf(snapshots.get(sessionId)))
+            return { text: 'Started a fresh canvas: one blank layer, no selection. One undo brings the old layers back. Ready to paint.' }
+          }
           if (action === 'clear') {
             if (layerBlocked) return { text: 'Select a visible, unlocked layer before clearing.' }
             const confirmed = await dispatchAndWait(sessionId, [{ type: action, layerId }])
@@ -2122,12 +2171,17 @@ export function apply(ctx) {
             lastSeen.set(sessionId, stampOf(snapshots.get(sessionId)))
             return { text: 'Cleared the active layer. Ready to paint.' }
           }
-          if (!dispatch(sessionId, [{ type: action }])) return { text: CARD_TEXT.notOpen }
-          // The canvas moved under the model's feet: the next stroke needs a fresh look,
-          // but undoing is not painting, so it needs no look itself.
+          const steps = Math.max(1, Math.min(20, Math.round(Number(args?.steps) || 1)))
+          // The canvas moves under the model's feet, so the old look is void either way.
           lastSeen.delete(sessionId)
-          const said = action === 'undo' ? 'Undid one step.' : 'Redid one step.'
-          return { text: `${said} The canvas no longer matches what you saw, so look again (canvas_glance or canvas_look) before the next stroke.` }
+          const confirmed = await dispatchAndWait(sessionId, Array.from({ length: steps }, () => ({ type: action })))
+          if (confirmed === null) return { text: CARD_TEXT.notOpen }
+          const said = `${action === 'undo' ? 'Undid' : 'Redid'} ${steps} step(s).`
+          if (!confirmed) return { text: `${said} The panel has not confirmed the new canvas yet; look again (canvas_glance) before the next stroke.` }
+          // Undoing is how the model corrects itself, and it always wants to see what is
+          // left: hand the look back with the undo instead of costing it another call.
+          const look = await glanceReply(sessionId, {})
+          return { text: `${said} The canvas now:\n${look.text}`, image: look.image }
         }
 
         const refusal = drawGuardText(sessionId)
@@ -2340,52 +2394,47 @@ export function apply(ctx) {
         const clampPressure = (value) => (Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 1)
 
         /**
-         * Expand an ellipse spec into one spiral path that fills it.
+         * How far one stamp reaches from the path, as a share of the stroke size, measured
+         * on the panel as half the width of a line: about 0.9 of the size for the round and
+         * wash brushes, less for the bristle and block ones.
+         */
+        const BRUSH_REACH = { circle: 0.9, flat: 0.8, soft: 0.8, watercolor: 0.95, dry: 0.75, splatter: 0.85 }
+
+        /**
+         * Expand an ellipse spec into one path that fills it, and the brush size to sweep it.
          *
-         * A stroke is a swept brush, not a filled shape, so filling a disc by hand means
-         * either rows (which scallop the rim with round caps) or rings (whose joins paint
-         * unwanted lines). A spiral avoids both: one continuous path, one rim, and the
-         * pitch is set from the brush so the bands overlap exactly enough to cover.
+         * The brush reaches half the ellipse's shorter radius, whatever size was asked, and
+         * its centre winds outward inside the ellipse shrunk by that reach, so the stamps
+         * touch the rim and stop there. A narrow brush would wind many passes, and on a wet
+         * or translucent brush every pass leaves its own rim: the disc reads as concentric
+         * rings. A brush as wide as the ellipse lays a single streaky pass instead.
          * @param {number[]} center - [cx, cy] in canvas pixels.
          * @param {number[]} radii - [rx, ry] in canvas pixels.
-         * @param {number} brush - the stroke's spread, in canvas pixels (its radius).
-         * @returns {number[][]} spiral points, centre outward.
+         * @param {string | undefined} type - the brush type.
+         * @returns {{ points: number[][], size: number }} the path, centre outward, and the size.
          */
-        const ellipseSpiral = ([cx, cy], [rx, ry], brush, phase = 0) => {
-          const size = Math.max(1, Number(brush) || 1)
-          const maxR = Math.max(rx, ry)
-          if (maxR <= size * 0.5) return [[cx, cy]]
-          const limit = Math.max(0, 1 - (size * 0.5) / maxR)
-          // Pitch from the brush, conservatively: the circle brush spreads about half the
-          // number either side, watercolour spreads the whole number, and a spiral that
-          // assumes the larger spread leaves crescent gaps on the smaller one.
-          const perTurn = Math.min(0.6, Math.max(0.12, (size * 0.7) / maxR))
-          const step = 0.22
-          // Start at the centre and wind outward: starting part-way out leaves an unfilled
-          // hole, and jumping back to the centre at the end paints a streak across it.
-          const points = [[cx, cy]]
-          let theta = phase
-          let u = 0
-          while (u < limit && points.length < 1200) {
-            points.push([cx + rx * u * Math.cos(theta), cy + ry * u * Math.sin(theta)])
-            theta += step
-            u += perTurn * (step / (Math.PI * 2))
+        const ellipseFill = ([cx, cy], [rx, ry], type) => {
+          const reach = Math.max(0.5, Math.min(rx, ry) / 2)
+          const size = Math.max(1, Math.min(600, reach / (BRUSH_REACH[type] ?? BRUSH_REACH.circle)))
+          const ix = Math.max(0, rx - reach)
+          const iy = Math.max(0, ry - reach)
+          const far = Math.max(ix, iy)
+          if (far < 0.5) return { points: [[cx, cy]], size }
+          // Rings a little closer than the reach, so neighbouring passes overlap without gaps.
+          const turns = Math.max(1, far / (reach * 0.8))
+          const steps = Math.ceil(turns * 28)
+          const points = []
+          for (let index = 0; index <= steps; index += 1) {
+            const u = index / steps
+            const theta = u * turns * Math.PI * 2
+            points.push([cx + ix * u * Math.cos(theta), cy + iy * u * Math.sin(theta)])
           }
-          // Finish on paint, not on the silhouette. Stopping at the rim leaves a round cap
-          // poking out of the contour; so run on along the rim (covered by the ring just
-          // painted) and then tuck back inward, which hides the end inside the fill.
-          const rim = Math.min(limit, u)
-          for (let index = 0; index < 3; index += 1) {
-            theta += step
-            points.push([cx + rx * rim * Math.cos(theta), cy + ry * rim * Math.sin(theta)])
+          // One more lap on the rim, so the outer edge is as even as the inside.
+          for (let index = 1; index <= 28; index += 1) {
+            const theta = (turns + index / 28) * Math.PI * 2
+            points.push([cx + ix * Math.cos(theta), cy + iy * Math.sin(theta)])
           }
-          let back = rim
-          for (let index = 0; index < 4; index += 1) {
-            back = Math.max(0, back - (perTurn * 0.55))
-            theta += step
-            points.push([cx + rx * back * Math.cos(theta), cy + ry * back * Math.sin(theta)])
-          }
-          return points
+          return { points, size }
         }
 
         /**
@@ -2430,24 +2479,9 @@ export function apply(ctx) {
               const end = Number.isFinite(to) ? to : start + 360
               return { raw: ellipsePath(center, radii, start, end), curved: true, asRatio: false }
             }
-            // A brush wider than the ellipse would lay one dab bigger than the shape, so the
-            // brush shrinks to fit. Not a clip: a soft or wet ellipse keeps its soft rim.
-            const type = stroke?.brushType ?? metaObject.brush?.type
-            const spread = ['watercolor', 'dry', 'splatter'].includes(type) ? 1 : 0.5
-            const asked = Number(stroke?.size) || Number(metaObject.brush?.size) || 40
-            const brushSize = Math.max(1, Math.min(asked, Math.min(radii[0], radii[1]) / spread))
-            let spiral = ellipseSpiral(center, radii, brushSize)
-            // `seam` shifts the spiral's starting angle so that its last point — the one cap
-            // that can show as a lump on the rim — lands at the angle you choose instead of
-            // wherever the arithmetic happened to stop. Rotate the angle, not the points: a
-            // point rotation would tip the ellipse out of axis alignment.
-            const seam = Number(stroke?.seam)
-            if (Number.isFinite(seam) && spiral.length > 2) {
-              // The last pushed point sits one step short of the loop counter.
-              const endAngle = 0.22 * (spiral.length - 2)
-              spiral = ellipseSpiral(center, radii, brushSize, (seam * Math.PI) / 180 - endAngle)
-            }
-            return { raw: spiral, curved: true, asRatio: false, size: brushSize, contour: ellipsePath(center, radii, 0, 360).slice(0, -1) }
+            // Not a clip: a soft or wet ellipse keeps its soft edge.
+            const { points: fill, size } = ellipseFill(center, radii, stroke?.brushType ?? metaObject.brush?.type)
+            return { raw: fill, curved: true, asRatio: false, size, contour: ellipsePath(center, radii, 0, 360).slice(0, -1) }
           }
           const parsed = Array.isArray(stroke?.points)
             ? { points: stroke.points, curved: false }
@@ -2532,7 +2566,13 @@ export function apply(ctx) {
           const jitter = Math.max(0, Math.min(20, Number(stroke?.jitter) || 0))
           if (polygon) {
             const outline = jitter ? wobble([...polygon, polygon[0]], jitter, false) : polygon
-            const fill = polygonFill(outline, Number(stroke.size) || Number(metaObject.brush?.size) || 40)
+            // Like an ellipse, the brush follows the shape, not the size asked: a quarter of
+            // its narrow side, narrowing further only where the shape does. A thin brush
+            // rings the inside with seams, one ring per pass.
+            const xs = outline.map((point) => point[0])
+            const ys = outline.map((point) => point[1])
+            const narrow = Math.min(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys))
+            const fill = polygonFill(outline, Math.min(600, Math.max(1, narrow / 4)))
             stroke.size = fill.size
             return { points: fill.points, clip: outline, contour: outline }
           }
@@ -2578,7 +2618,7 @@ export function apply(ctx) {
           corrected(`${name} "${String(value)}" is not one of ${allowed.join('/')} and was ignored`)
           return undefined
         }
-        const ops = strokes.flatMap((input) => {
+        const shapes = strokes.map((input) => {
           const stroke = { ...input }
           const mirrored = stroke?.mirror === 'x' || stroke?.mirror === 'y' || stroke?.mirror === true
           const { points, clip, contour } = planFor(stroke)
@@ -2606,12 +2646,13 @@ export function apply(ctx) {
           }
           const reflect = path => path.map(([x,y,...pressure]) => stroke.mirror === 'y'
             ? [x,canvasHeight-y,...pressure] : [canvasWidth-x,y,...pressure])
-          const parts = mirrored
+          return mirrored
             ? ops.concat(ops.map(op => ({ ...op, points:reflect(op.points), clip:op.clip && reflect(op.clip) })))
             : ops
-          // One stroke as written is one undo step: its outline and mirror copy join the first part.
-          return parts.map((op, index) => (index ? { ...op, joinsPrevious: true } : op))
-        })
+        }).filter((parts) => parts.length)
+        // One call is one undo step: every stroke after the first joins its step, so an undo
+        // takes back what the call painted, the unit the model thinks and corrects in.
+        const ops = shapes.flat().map((op, index) => (index ? { ...op, joinsPrevious: true } : op))
         if (ops.length > 400) {
           return { text: `That expands to ${ops.length} strokes, which is more than this tool will send in one call. Split it into smaller shapes or fewer polygon vertices.` }
         }
@@ -2623,8 +2664,7 @@ export function apply(ctx) {
         if (acked) lastSeen.set(sessionId, stampOf(snapshots.get(sessionId)))
         else lastSeen.delete(sessionId)
         if (acked) ownDrawAt.set(sessionId, Date.now())
-        const shapes = ops.filter((op) => !op.joinsPrevious)
-        const smudges = shapes.filter((op) => op.tool === 'smudge').length
+        const smudges = shapes.filter((parts) => parts[0].tool === 'smudge').length
         const painted = shapes.length - smudges
         const parts = []
         if (painted) parts.push(`${painted} brush stroke(s)`)
@@ -2636,7 +2676,7 @@ export function apply(ctx) {
         // polygon or a curve was still being expanded.
         if (pulledPoints) corrected(`${pulledPoints} point(s) outside the canvas were pulled onto the edge`)
         const fixed = corrections.length ? ` Corrected to a legal value: ${corrections.join('; ')}.` : ''
-        return { text: `Applied ${parts.join(' and ')}. ${tail} The user can undo them.${fixed}` }
+        return { text: `Applied ${parts.join(' and ')}. ${tail} One undo takes the whole call back.${fixed}` }
       },
     })
 

@@ -569,7 +569,7 @@ try {
   layers = await state()
   assert(layers.items.find(layer => layer.id === figure).locked && !layers.items.find(layer => layer.id === figure).visible, said.text)
   assert.equal(layers.items.length, 2)
-  assert(/2\. delete: not done, the layer is locked/.test(said.text), said.text)
+  assert(/2\. delete: not done, a layer it would change is locked/.test(said.text), said.text)
   // A legacy mode the panel does not offer is refused before anything is sent.
   said = await layersTool([{ action: 'mix', mix: 'km' }])
   assert(said.text.startsWith('edit 1 (mix): mix is one of push,'), said.text)
@@ -585,6 +585,37 @@ try {
   said = await layersTool(Array.from({ length: 16 }, () => ({ action: 'add' })))
   assert.equal((await state()).items.length, 32)
   assert(said.text.includes('the canvas holds the most layers it can (32 of 32)'), said.text)
+
+  const shown = () => run(() => studio.api.sample([[250, 200]])[0].rgb)
+  const beforeFresh = await shown()
+  // A fresh canvas is asked for twice: the first call only warns, naming the locked
+  // layers; a confirm without that warning warns too. Then it goes, locked layers included.
+  const drawTool = (args) => tools.get('canvas_draw').execute(args, { agent: { session: { id: 'agent-layers' } } })
+  said = await drawTool({ action: 'new', confirm: true })
+  assert(said.text.startsWith('Not done yet') && said.text.includes('1 of them locked'), said.text)
+  assert.equal((await state()).items.length, 32)
+  said = await drawTool({ action: 'new', confirm: true })
+  assert(said.text.startsWith('Started a fresh canvas'), said.text)
+  layers = await state()
+  assert.equal(layers.items.length, 1)
+  assert.equal(layers.items[0].name, 'Layer 1')
+  assert.notDeepEqual(await shown(), beforeFresh)
+  await run(() => studio.api.undo())
+  assert.equal((await state()).items.length, 32)
+  assert.deepEqual(await shown(), beforeFresh)
+  // The panel offers the same fresh start as a button.
+  if (!(await panel.isVisible())) await trigger.click()
+  // Asked first; cancelling changes nothing, confirming wipes even a locked layer.
+  await layersTool([{ action: 'locked', layer: figure, on: true }])
+  await ui('fresh').click()
+  await page.locator('[data-cfs-fresh] [data-mpx-cancel]').click()
+  assert.equal((await state()).items.length, 32)
+  await ui('fresh').click()
+  await page.locator('[data-cfs-fresh] [data-mpx-apply]').click()
+  assert.equal(await page.locator('[data-cfs-fresh]').count(), 0)
+  assert.equal((await state()).items.length, 1)
+  await run(() => studio.api.undo())
+  assert.equal((await state()).items.length, 32)
 
   // A page that hides saves at once instead of after the pause: closing comes next.
   assert(await run(() => pushTestStudio()))

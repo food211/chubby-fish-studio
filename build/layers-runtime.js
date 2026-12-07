@@ -226,7 +226,7 @@ const __mpxMixModes = ['push', 'km', 'normal', ...__mpxBlendModes];
 // can no longer choose them.
 const __mpxLegacyMixModes = ['km', 'normal'];
 const __mpxOfferedMixModes = __mpxMixModes.filter(mode => !__mpxLegacyMixModes.includes(mode));
-const __mpxLayerActions = ['select', 'add', 'duplicate', 'delete', 'move', 'rename', 'opacity', 'visible', 'locked', 'mix'];
+const __mpxLayerActions = ['select', 'add', 'duplicate', 'delete', 'move', 'rename', 'opacity', 'visible', 'locked', 'mix', 'reset'];
 
 function __mpxLayerState(paint) {
     if (!paint._mpxLayers) {
@@ -423,7 +423,9 @@ function __mpxLoadActiveLayer(paint) {
 // agent both go through this one rule set. `id` is ignored by add (it goes above the
 // active layer); `add` and `duplicate` take an optional name; `move` takes the
 // target position (0 = bottom); `visible` and `locked` toggle without a value, or set
-// it to a boolean.
+// it to a boolean. `reset` ignores `id` too: it starts a fresh canvas, every layer
+// replaced by one blank one, as one undo step; a value of true means the user confirmed
+// it, and then locked layers go as well.
 function __mpxLayerEditProblem(action, id, value) {
     const paint = __mpxPainter();
     if (!paint || isDrawing || __mpxAgentPainting || __mpxResizeBusy || __mpxRestoringLayers) return 'busy';
@@ -431,7 +433,7 @@ function __mpxLayerEditProblem(action, id, value) {
     const state = __mpxLayerState(paint);
     const index = state.layers.findIndex(layer => layer.id === id);
     const layer = state.layers[index];
-    if (!layer && action !== 'add') return 'no-layer';
+    if (!layer && action !== 'add' && action !== 'reset') return 'no-layer';
     switch (action) {
         case 'select': return state.active === id ? 'unchanged' : undefined;
         case 'add': case 'duplicate':
@@ -454,6 +456,11 @@ function __mpxLayerEditProblem(action, id, value) {
         case 'mix':
             if (!__mpxMixModes.includes(value)) return 'bad-mix';
             return value === layer.mix ? 'unchanged' : undefined;
+        case 'reset':
+            // A locked layer is one somebody chose to protect; only the user's own confirmed
+            // fresh start overrides that.
+            if (value !== true && state.layers.some(item => item.locked)) return 'locked';
+            return state.layers.length === 1 && !state.layers[0].pixels ? 'unchanged' : undefined;
     }
 }
 
@@ -491,6 +498,13 @@ function __mpxEditLayers(action, id, value) {
         case 'opacity': layer.opacity = value; break;
         case 'visible': case 'locked': layer[action] = !layer[action]; break;
         case 'mix': layer.mix = value; break;
+        case 'reset': {
+            const fresh = __mpxBlankLayer();
+            fresh.name = I18N.getLang() === 'zh' ? '图层 1' : 'Layer 1';
+            state.layers = [fresh];
+            state.active = fresh.id;
+            break;
+        }
     }
     if (state.active !== previous || action === 'visible' || action === 'locked') __mpxLoadActiveLayer(paint);
     else paint.flush();

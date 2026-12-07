@@ -1202,6 +1202,7 @@ const OVERRIDES = `
     background: rgba(0, 0, 0, 0.55);
 }
 .mpx-modal[hidden] { display: none; }
+.cfs-fresh-text { margin: 12px 0 0; }
 /* Head and foot stay put; only the body between them scrolls. */
 .mpx-modal-card {
     width: min(360px, calc(100% - 24px));

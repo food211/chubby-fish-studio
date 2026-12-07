@@ -34,6 +34,7 @@
         chevron: icon('<path d="M4.5 6.5 8 10l3.5-3.5"/>'),
         save: icon('<path d="M8 2.5v8M4.5 7.5 8 11l3.5-3.5M3 13.5h10"/>'),
         open: icon('<path d="M2.5 4.5h4L8 6h5.5v6.5h-11z"/>'),
+        fresh: icon('<path d="M4 2.5h5.5L12 5v8.5H4z"/><path d="M9.5 2.5V5H12"/>'),
       };
       const EYE_SHUT =`<svg ${EYE}><path d="M2 6.5s2.2 3 6 3 6-3 6-3M4 8.6 3 10.2M8 9.5v1.8M12 8.6l1 1.6"/></svg>`;
 
@@ -117,6 +118,47 @@
           node.disabled = disabled;
           node.addEventListener('click', handler);
           return node;
+        }
+
+        // Asked once, in the panel's own dialog: after that nothing stops the fresh start,
+        // locked layers included. Undo still brings everything back.
+        function confirmFresh() {
+          const root = bodyEl.getRootNode();
+          root.querySelector('[data-cfs-fresh]')?.remove();
+          const modal = doc.createElement('div');
+          modal.className = 'mpx-modal';
+          modal.dataset.cfsFresh = '';
+          modal.innerHTML = '<div class="mpx-modal-card" role="dialog" aria-modal="true" aria-labelledby="cfs-fresh-title" tabindex="-1">'
+            + '<header class="mpx-modal-head"><h3 id="cfs-fresh-title"></h3></header>'
+            + '<div class="mpx-modal-body"><p class="cfs-fresh-text"></p></div>'
+            + '<footer class="mpx-actions"><button type="button" data-mpx-cancel></button><button type="button" data-mpx-apply></button></footer></div>';
+          modal.querySelector('h3').textContent = word('Start a new canvas?', '新建画布？');
+          modal.querySelector('.cfs-fresh-text').textContent = word(
+            'Every layer, locked ones included, and the selection are cleared, leaving one blank layer. Undo brings them back.',
+            '所有图层（包括锁定的）和选区都会清掉，只留一个空白图层。撤销可以找回。');
+          modal.querySelector('[data-mpx-cancel]').textContent = word('Cancel', '取消');
+          modal.querySelector('[data-mpx-apply]').textContent = word('Start over', '重新开始');
+          const dismiss = () => modal.remove();
+          modal.addEventListener('click', (event) => { if (event.target === modal) dismiss(); });
+          modal.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape') { event.stopPropagation(); dismiss(); }
+          });
+          modal.querySelector('[data-mpx-cancel]').addEventListener('click', dismiss);
+          modal.querySelector('[data-mpx-apply]').addEventListener('click', () => {
+            const problem = api.layerEditProblem('reset', undefined, true);
+            // Already one blank layer: nothing to replace, but the selection still goes.
+            if (problem && problem !== 'unchanged') {
+              panelNotice(bodyEl, word('The canvas is busy; try again when the stroke ends.', '画布正忙，等这一笔画完再试。'));
+              return;
+            }
+            if (!problem && !edit('reset', undefined, true)) return;
+            // A selection left over from the old picture would silently clip the new one.
+            api.setMask(null);
+            if (controller.maskRelease) controller.maskRelease.hidden = true;
+            dismiss();
+          });
+          root.appendChild(modal);
+          modal.querySelector('[data-mpx-apply]').focus({ preventScroll: true });
         }
 
         const modes = mixModes(word);
@@ -301,6 +343,8 @@
           }
         });
         files.append(
+          button(word('New canvas', '新画布'), word('Start over on one blank layer; undo brings the layers back', '从只有一个空白图层的画布重新开始；撤销可以找回原来的图层'),
+            'fresh', confirmFresh, false, ICONS.fresh),
           button(word('Save project', '保存项目'), word('Save as an editable .cfs file, layers kept', '保存为可编辑的 .cfs 格式（保留图层）'),
             'export', () => {
               const project = api.project();
