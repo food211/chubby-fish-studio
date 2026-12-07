@@ -441,6 +441,47 @@ try {
   await page.evaluate(project => localStorage.setItem('mpx:v1-project:cfs_layers_v1', JSON.stringify(project)), v1)
   await boot('v1-project')
   assert.deepEqual((await state()).items.map(({ mix }) => mix), expectedMix)
+
+  // Undo history on the largest canvas with several painted layers: each small dab
+  // costs the tiles it touched, so the full 50 steps fit and undo/redo give the
+  // exact pixels back.
+  await boot('history')
+  assert((await run(() => studio.api.resizeTo(1000))).ok)
+  for (let index = 0; index < 5; index++) {
+    await edit('add', (await state()).active)
+    assert((await brush('#1155cc', 90, [[100, 100 + index * 150], [1300, 100 + index * 150]])).ok)
+  }
+  const layerHash = () => run(() => {
+    const p = window._painter
+    const data = p.readPixelRegion(0, 0, p.canvas.width, p.canvas.height)
+    let hash = 0
+    for (let i = 0; i < data.length; i++) hash = (hash * 31 + data[i]) | 0
+    return hash
+  })
+  const smallDab = index => brush('#d0207a', 60, [[150 + (index % 20) * 55, 900 + Math.floor(index / 20) * 60]], { size: 20 })
+  for (let index = 0; index < 40; index++) assert((await smallDab(index)).ok)
+  const midway = await layerHash()
+  for (let index = 40; index < 60; index++) assert((await smallDab(index)).ok)
+  const latest = await layerHash()
+  const history = await run(() => {
+    const { frames, step } = window._painter._mpxLayers
+    const tilesOf = frame => frame.layers.flatMap(layer => layer.tiles?.tiles ?? []).filter(Boolean)
+    const shown = new Set(tilesOf(frames[step]))
+    const only = new Set(frames.flatMap(tilesOf).filter(tile => !shown.has(tile)))
+    let bytes = 0
+    for (const tile of only) bytes += tile.byteLength
+    return { length: frames.length, step, bytes, layer: window._painter.canvas.width * window._painter.canvas.height * 4 }
+  })
+  assert.equal(history.length, 50, `history kept ${history.length} steps`)
+  assert(history.bytes < history.layer, `50 dabs cost ${history.bytes} bytes, a whole layer is ${history.layer}`)
+  for (let index = 0; index < 20; index++) await run(() => studio.api.undo())
+  assert.equal(await layerHash(), midway)
+  for (let index = 0; index < 20; index++) await run(() => studio.api.redo())
+  assert.equal(await layerHash(), latest)
+  // The layer cap is the same for the panel and the host project check.
+  while ((await state()).items.length < 32) assert(await edit('add', (await state()).active))
+  assert.equal(await edit('add', (await state()).active), false)
+
   assert.deepEqual(errors, [])
   console.log('WebGL layer checks passed', { blue, first, edge, yellow, normal, km, onWhite, wet })
 } finally {

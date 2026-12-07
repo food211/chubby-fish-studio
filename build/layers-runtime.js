@@ -189,7 +189,10 @@ function __mpxCoverageShader(source) {
     return source;
 }
 
-const __mpxLayerLimit = 12;
+const __mpxLayerLimit = 32;
+// Undo keeps at most this many steps, and at most this many bytes that only the
+// history holds (pixels the current picture still shows are not counted).
+const __mpxLayerHistorySteps = 50;
 const __mpxLayerHistoryBytes = 96 * 1024 * 1024;
 let __mpxLayerSequence = 0;
 let __mpxAgentPainting = false;
@@ -264,19 +267,111 @@ function __mpxCanPaint() {
     return layers.some((layer) => layer.id === active && layer.visible && !layer.locked);
 }
 
+// Undo history, after Krita's tiled mementos: a history step keeps each layer as
+// 64×64 tiles, and a tile the step did not change is the very tile object of the
+// step before it. A stroke that touches a corner of the canvas costs that corner,
+// not a copy of the whole layer, and a blank tile (stored as null) costs nothing.
+// Tile sets are immutable and belong to one pixel buffer, which is replaced, never
+// edited in place, so a buffer's set is worked out once.
+const __mpxTileSize = 64;
+const __mpxTileSets = new WeakMap();
+
+function __mpxTileGrid(width, height) {
+    const cols = Math.ceil(width / __mpxTileSize), rows = Math.ceil(height / __mpxTileSize);
+    const cells = [];
+    for (let row = 0; row < rows; row++) {
+        for (let col = 0; col < cols; col++) {
+            const x = col * __mpxTileSize, y = row * __mpxTileSize;
+            cells.push({ x, y, w: Math.min(__mpxTileSize, width - x), h: Math.min(__mpxTileSize, height - y) });
+        }
+    }
+    return cells;
+}
+
+// True when the pixels' cell holds exactly `tile` (null: nothing at all).
+function __mpxTileMatches(words, width, cell, tile) {
+    const tileWords = tile && __mpxWords(tile);
+    for (let row = 0; row < cell.h; row++) {
+        const start = (cell.y + row) * width + cell.x;
+        for (let col = 0; col < cell.w; col++) {
+            if (words[start + col] !== (tileWords ? tileWords[row * cell.w + col] : 0)) return false;
+        }
+    }
+    return true;
+}
+
+function __mpxCutTile(pixels, width, cell) {
+    const tile = new Uint8ClampedArray(cell.w * cell.h * 4);
+    for (let row = 0; row < cell.h; row++) {
+        const start = ((cell.y + row) * width + cell.x) * 4;
+        tile.set(pixels.subarray(start, start + cell.w * 4), row * cell.w * 4);
+    }
+    return __mpxBlankPixels(tile) ? null : tile;
+}
+
+// The tile set of a layer's pixels, sharing every unchanged tile with `previous`
+// (the same layer in the step before) when the canvas size is the same.
+function __mpxTilesOf(pixels, width, height, previous) {
+    if (!pixels) return null;
+    const known = __mpxTileSets.get(pixels);
+    if (known) return known;
+    const reuse = previous && previous.width === width && previous.height === height ? previous.tiles : null;
+    const words = __mpxWords(pixels);
+    const tiles = __mpxTileGrid(width, height).map((cell, index) => {
+        const old = reuse ? reuse[index] : undefined;
+        return old !== undefined && __mpxTileMatches(words, width, cell, old) ? old : __mpxCutTile(pixels, width, cell);
+    });
+    const set = { width, height, tiles };
+    __mpxTileSets.set(pixels, set);
+    return set;
+}
+
+// Pixels of a tile set; null for a layer with nothing on it.
+function __mpxPixelsOf(set) {
+    if (!set || set.tiles.every(tile => tile === null)) return null;
+    const { width, height, tiles } = set;
+    const pixels = new Uint8ClampedArray(width * height * 4);
+    __mpxTileGrid(width, height).forEach((cell, index) => {
+        const tile = tiles[index];
+        if (!tile) return;
+        for (let row = 0; row < cell.h; row++) {
+            pixels.set(tile.subarray(row * cell.w * 4, (row + 1) * cell.w * 4), ((cell.y + row) * width + cell.x) * 4);
+        }
+    });
+    __mpxTileSets.set(pixels, set);
+    return pixels;
+}
+
+// One history step: every layer's settings and tiles, diffed against `reference`.
+function __mpxLayerFrame(paint, state, reference) {
+    const { width, height } = paint.canvas;
+    return {
+        active: state.active,
+        layers: state.layers.map(({ pixels, ...settings }) => {
+            const before = reference?.layers.find(layer => layer.id === settings.id)?.tiles;
+            return { ...settings, tiles: __mpxTilesOf(pixels, width, height, before) };
+        }),
+    };
+}
+
 function __mpxSaveLayerFrame(paint, capture) {
     const state = __mpxLayerState(paint);
     if (capture) __mpxCaptureLayer(paint);
     state.frames.splice(state.step + 1);
-    state.frames.push({ active: state.active, layers: state.layers.map(layer => ({ ...layer })) });
-    const seen = new Set();
+    state.frames.push(__mpxLayerFrame(paint, state, state.frames[state.frames.length - 1]));
+    // The newest step is the picture on screen; what older steps hold beyond it is
+    // what the history costs.
+    const shown = new Set(state.frames[state.frames.length - 1].layers.flatMap(layer => layer.tiles?.tiles ?? []));
+    const counted = new Set();
     let bytes = 0;
-    let first = state.frames.length - 1;
+    let first = state.frames.length - 2;
     for (; first >= 0; first--) {
-        for (const { pixels } of state.frames[first].layers) {
-            if (pixels && !seen.has(pixels)) { seen.add(pixels); bytes += pixels.byteLength; }
+        for (const { tiles } of state.frames[first].layers) {
+            for (const tile of tiles?.tiles ?? []) {
+                if (tile && !shown.has(tile) && !counted.has(tile)) { counted.add(tile); bytes += tile.byteLength; }
+            }
         }
-        if (bytes > __mpxLayerHistoryBytes || state.frames.length - first > 50) break;
+        if (bytes > __mpxLayerHistoryBytes || state.frames.length - first > __mpxLayerHistorySteps) break;
     }
     state.frames.splice(0, Math.min(first + 1, state.frames.length - 1));
     state.step = state.frames.length - 1;
@@ -288,7 +383,7 @@ function __mpxRefreshLayerHistoryTip(paint) {
     const state = __mpxLayerState(paint);
     __mpxCaptureLayer(paint);
     if (state.step === state.frames.length - 1 && state.step >= 0) {
-        state.frames[state.step] = { active: state.active, layers: state.layers.map(layer => ({ ...layer })) };
+        state.frames[state.step] = __mpxLayerFrame(paint, state, state.frames[state.step]);
     }
 }
 
@@ -381,7 +476,12 @@ Object.assign(KMWebGLPainter.prototype, {
         const frame = state?.frames[step];
         if (!frame || isDrawing || __mpxAgentPainting || __mpxResizeBusy || __mpxRestoringLayers) return false;
         if (step < state.step) __mpxRefreshLayerHistoryTip(this);
-        state.layers = frame.layers.map(layer => ({ ...layer }));
+        // A layer the step did not change keeps its current buffer (and GPU texture).
+        state.layers = frame.layers.map(({ tiles, ...settings }) => {
+            const current = state.layers.find(layer => layer.id === settings.id)?.pixels;
+            const same = current ? __mpxTileSets.get(current) === tiles : tiles === null;
+            return { ...settings, pixels: same ? (current ?? null) : __mpxPixelsOf(tiles) };
+        });
         state.active = frame.active;
         state.step = step;
         state.revision++;

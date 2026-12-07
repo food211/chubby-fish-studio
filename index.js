@@ -179,6 +179,8 @@ function stateFileName(sessionId) {
   return `${String(sessionId).replace(/[^A-Za-z0-9._-]/g, '_')}.json`
 }
 const MAX_BODY_BYTES = 16 * 1024 * 1024
+// Most layers a project may hold; the panel enforces the same number (build/layers-runtime.js).
+const LAYER_LIMIT = 32
 const SNAPSHOT_TTL_MS = 30 * 60 * 1000
 
 /** Loader identity for this plugin row. */
@@ -794,7 +796,7 @@ export function apply(ctx) {
       if (meta && typeof meta === 'object') delete meta.origin
       const project = payload.project ?? null
       if (project !== null && ((project.version !== 1 && project.version !== 2) || !Array.isArray(project.layers) ||
-        project.layers.length < 1 || project.layers.length > 12)) {
+        project.layers.length < 1 || project.layers.length > LAYER_LIMIT)) {
         json(res, 400, { ok: false, reason: 'bad-layer-project' })
         return
       }
