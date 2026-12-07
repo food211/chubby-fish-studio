@@ -71,7 +71,7 @@ export async function run() {
 
   const covered = (file) => (pkg.files || []).some((entry) => file === entry || file.startsWith(entry.replace(/\/\*.*$/, '') + '/'))
   const required = [
-    'index.js', 'client.js', 'polygon-fill.js', 'cordis.patch.yml', 'icon.svg',
+    'index.js', 'client.js', 'polygon-fill.js', 'layer-store.js', 'cordis.patch.yml', 'icon.svg',
     'locale/en.json', 'locale/zh.json', 'docs/DETAIL.md', 'docs/DETAIL.zh.md',
     'docs/preview.svg', 'skills/canvas-studio/SKILL.md',
   ]

@@ -1,8 +1,9 @@
 // Run with PLAYWRIGHT_MODULE pointing to an installed playwright-core entry point.
 // BROWSER_EXE optionally selects a local Chromium or Edge executable.
+// BROWSER_GL=hardware uses the machine's GPU instead of SwiftShader.
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -41,8 +42,11 @@ const client = source.replace(mountHook, `
       return CACHE;
     };
     window.seedTestStudio = seedFromHost;
+    window.pushTestStudio = () => pushNow(CACHE, 'test');
 `)
+let layerUploads = 0
 const server = createServer((req, res) => {
+  if (req.method === 'POST' && req.url === '/mpx/canvas/layer') layerUploads++
   const route = routes.get(req.url.split('?')[0])
   if (route) return route(req, res)
   if (req.url === '/client.js') {
@@ -61,7 +65,7 @@ let browser
 try {
   browser = await chromium.launch({
     executablePath: process.env.BROWSER_EXE,
-    args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
+    args: process.env.BROWSER_GL === 'hardware' ? [] : ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
   })
   const page = await browser.newPage({ viewport: { width: 860, height: 820 } })
   const errors = []
@@ -241,18 +245,26 @@ try {
   const projectFile = join(work, 'test.cfs')
   await (await downloadPromise).saveAs(projectFile)
   const exportedProject = JSON.parse(await readFile(projectFile, 'utf8'))
-  assert(await run(() => studio.api.saveNow()))
+  // The host is the only saved copy: the state file names each picture, the .cfs
+  // file carries them inline, and the settings agree.
+  assert(await run(() => pushTestStudio()))
   const disk = join(work, 'canvas-state', 'check-layers.json')
-  let persisted
-  for (let attempt = 0; attempt < 40; attempt++) {
-    const data = await readFile(disk, 'utf8').catch(() => '{}')
-    persisted = JSON.parse(data).project
-    if (persisted?.active === exportedProject.active
-        && JSON.stringify(persisted.layers) === JSON.stringify(exportedProject.layers)) break
-    await new Promise(resolve => setTimeout(resolve, 50))
-  }
-  assert.equal(persisted?.active, exportedProject.active)
-  assert.deepEqual(persisted.layers, exportedProject.layers)
+  const pictures = join(work, 'canvas-state', 'pictures')
+  const persisted = JSON.parse(await readFile(disk, 'utf8')).project
+  const settings = layers => layers.map(({ png, layer, ...rest }) => rest)
+  assert.equal(persisted.version, 3)
+  assert.equal(persisted.active, exportedProject.active)
+  assert.deepEqual(settings(persisted.layers), settings(exportedProject.layers))
+  assert.deepEqual(persisted.layers.map(layer => layer.layer !== null), exportedProject.layers.map(layer => layer.png !== null))
+  assert.equal(await run(() => localStorage.getItem('mpx:check-layers:cfs_layers_v1')), null)
+  // A save after a settings change uploads no picture; painting one layer uploads that one.
+  let uploads = layerUploads
+  await edit('opacity', bottom, 0.5)
+  assert(await run(() => pushTestStudio()))
+  assert.equal(layerUploads, uploads)
+  await edit('opacity', bottom, 1)
+  assert(await run(() => pushTestStudio()))
+  assert.equal(layerUploads, uploads)
   await boot()
   assert.deepEqual(await sample(), km)
   assert.deepEqual(await raster(), yellow)
@@ -263,6 +275,16 @@ try {
   assert.deepEqual(await sample(), km)
   assert.deepEqual(await raster(), yellow)
   assert.equal((await state()).items.find(layer => layer.id === top).name, '黄釉')
+  // A picture the host lost (swept) is uploaded again: the push is refused with its
+  // name, and the retry sends it.
+  const named = JSON.parse(await readFile(disk, 'utf8')).project.layers.find(layer => layer.layer).layer
+  await unlink(join(pictures, named))
+  uploads = layerUploads
+  await edit('opacity', bottom, 0.5)
+  assert(await run(() => pushTestStudio()))
+  assert.equal(layerUploads, uploads + 1)
+  assert((await readdir(pictures)).includes(named))
+  await edit('opacity', bottom, 1)
 
   const resized = await run(() => studio.api.resizeTo(600))
   assert(resized.ok && resized.resized)
@@ -441,6 +463,30 @@ try {
   await page.evaluate(project => localStorage.setItem('mpx:v1-project:cfs_layers_v1', JSON.stringify(project)), v1)
   await boot('v1-project')
   assert.deepEqual((await state()).items.map(({ mix }) => mix), expectedMix)
+  // What 0.12 left in localStorage is gone once the host has saved it.
+  assert(await run(() => pushTestStudio()))
+  assert.equal(await run(() => localStorage.getItem('mpx:v1-project:cfs_layers_v1')), null)
+  assert.equal(JSON.parse(await readFile(join(work, 'canvas-state', 'v1-project.json'), 'utf8')).project.layers.length, v1.layers.length)
+
+  // A saved painting that cannot be loaded is not replaced by the blank stack: saving
+  // waits, visibly, until the user changes the painting.
+  const brokenDisk = join(work, 'canvas-state', 'broken.json')
+  const brokenState = JSON.parse(await readFile(join(work, 'canvas-state', 'v1-project.json'), 'utf8'))
+  brokenState.project.layers[0].layer = '0'.repeat(64)
+  await writeFile(brokenDisk, JSON.stringify(brokenState))
+  await boot('broken')
+  assert.equal(await page.locator('[role=alert]').count(), 1)
+  assert.equal(await run(() => pushTestStudio()), false)
+  assert.equal(JSON.parse(await readFile(brokenDisk, 'utf8')).project.layers[0].layer, '0'.repeat(64))
+  assert.equal(await page.locator('.mpx-notice').count(), 1)
+  assert((await brush('#1155cc', 90, [[200, 200], [300, 200]])).ok)
+  assert(await run(() => pushTestStudio()))
+  assert.notEqual(JSON.parse(await readFile(brokenDisk, 'utf8')).project.layers[0].layer, '0'.repeat(64))
+  // These are this case working: the missing picture's 404, the failed restore, the
+  // alert, the paused saves. Nothing else may warn.
+  const expected = ['Failed to load resource', '[mpx] layered project restore failed', '[mpx] alert:', '[mpx] save to host failed']
+  for (const prefix of expected) assert(errors.some(text => text.startsWith(prefix)), prefix)
+  errors.splice(0, errors.length, ...errors.filter(text => !expected.some(prefix => text.startsWith(prefix))))
 
   // Undo history on the largest canvas with several painted layers: each small dab
   // costs the tiles it touched, so the full 50 steps fit and undo/redo give the

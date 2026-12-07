@@ -29,6 +29,9 @@ window.__ModuleLoader__.load({
       "● Recording": "● 录制中",
       "recording failed": "录制失败",
       "Could not save layers. The page is still open.": "图层保存失败，页面仍然打开。",
+      "Could not save the painting to the host. It is only in this page; retrying.": "画作没能保存到宿主，目前只在这个页面里，正在重试。",
+      "The painting is saved again.": "画作已重新保存。",
+      "The saved painting could not be loaded, so saving is paused. Change the painting to save over it.": "保存的画作没能载入，已暂停保存。改动画布后才会覆盖保存。",
       "Reload the panel": "重载面板",
       "Reload the whole page": "重载整个界面",
       "Show the fish": "让肥鱼看看",
@@ -9953,8 +9956,7 @@ let _saveTimer = null;
 
 function saveCanvasToStorage() {
     // 改成标脏即返回，实际保存由节流器决定
-    _canvasDirty = true;
-    _ensureSaveTimer();
+    __mpxPaintingChanged();
 }
 
 function _ensureSaveTimer() {
@@ -9973,7 +9975,7 @@ async function _doSave() {
     _saveInFlight = true;
     _lastSavedAt = performance.now();
     try {
-        if (!__mpxSaveNow(await __mpxProjectAsync())) _canvasDirty = true;
+        __mpxPaintingChanged();
     } catch (e) {
         console.warn('自动保存失败', e);
         _canvasDirty = true; // 失败重新标脏，下个窗口再试
@@ -10006,7 +10008,7 @@ window.addEventListener('beforeunload', () => {
     // 编码完成前脏标记已清除，但异步保存可能在卸载时被中断。
     if ((!_canvasDirty && !_saveInFlight) || !painter) return;
     try {
-        __mpxSaveNow(__mpxProject());
+        __mpxPaintingChanged();
     } catch (_) {}
 });
 
@@ -11509,8 +11511,25 @@ function __mpxResampleLayer(pixels, oldW, oldH, width, height) {
     return context.getImageData(0, 0, width, height).data;
 }
 
-const __mpxEncodedLayers = new WeakMap();
-const __mpxProjectKey = 'cfs_layers_v1';
+// The host stores each layer picture under the hash of its PNG; this maps a pixel
+// buffer to that name. Buffers are replaced, never edited, so a buffer with a name
+// still shows the picture stored under it, and a layer that did not change since the
+// last save is not uploaded again.
+const __mpxLayerNames = new WeakMap();
+// 0.12 and earlier kept the layer project in localStorage. It is read once to migrate
+// and deleted after the host has saved the painting; nothing writes it any more.
+const __mpxLegacyProjectKey = 'cfs_layers_v1';
+// Set when the saved painting could not be loaded: saving the blank stack would
+// replace it on the host. Cleared by the first change the user makes.
+let __mpxRestoreFailed = false;
+const __mpxChangeListeners = new Set();
+
+// Every place the app used to save the painting to localStorage calls this instead;
+// the panel runtime listens and saves to the host.
+function __mpxPaintingChanged() {
+    __mpxRestoreFailed = false;
+    for (const listener of __mpxChangeListeners) listener();
+}
 
 // Pack straight RGB and coverage into two opaque halves of a lossless PNG.
 // This bypasses 2D canvas premultiplication, including for alpha = 1/255.
@@ -11538,12 +11557,9 @@ function __mpxPackPixels(pixels, width, height) {
     return packed;
 }
 
+// A layer as a PNG data URL, for a .cfs file and for remounting the panel.
 function __mpxEncodeLayer(pixels, width, height) {
-    if (!pixels) return null;
-    if (__mpxEncodedLayers.has(pixels)) return __mpxEncodedLayers.get(pixels);
-    const png = __mpxPackLayer(pixels, width, height).toDataURL('image/png');
-    __mpxEncodedLayers.set(pixels, png);
-    return png;
+    return pixels ? __mpxPackLayer(pixels, width, height).toDataURL('image/png') : null;
 }
 
 // Packing and PNG compression of a large canvas block the main thread for tens of
@@ -11557,17 +11573,16 @@ self.onmessage = async ({ data: { id, pixels, width, height } }) => {
     try {
         const canvas = new OffscreenCanvas(width * 2, height);
         canvas.getContext('2d').putImageData(new ImageData(__mpxPackPixels(pixels, width, height), width * 2, height), 0, 0);
-        const png = new FileReaderSync().readAsDataURL(await canvas.convertToBlob({ type: 'image/png' }));
-        self.postMessage({ id, png });
+        self.postMessage({ id, blob: await canvas.convertToBlob({ type: 'image/png' }) });
     } catch (error) { self.postMessage({ id, error: String(error) }); }
 };`;
     const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
     const worker = new Worker(url);
     URL.revokeObjectURL(url);
-    worker.onmessage = ({ data: { id, png, error } }) => {
+    worker.onmessage = ({ data: { id, blob, error } }) => {
         const job = __mpxEncoder.jobs.get(id);
         __mpxEncoder.jobs.delete(id);
-        error ? job.reject(new Error(error)) : job.resolve(png);
+        error ? job.reject(new Error(error)) : job.resolve(blob);
     };
     worker.onerror = event => {
         const error = new Error('Layer encoder worker failed: ' + (event.message || 'unknown'));
@@ -11579,24 +11594,22 @@ self.onmessage = async ({ data: { id, pixels, width, height } }) => {
     return __mpxEncoder.worker = worker;
 }
 
-// Same result as __mpxEncodeLayer, computed in the encoder worker. If the worker
-// fails the layer is encoded on the main thread, with a warning: still correct, only slower.
-async function __mpxEncodeLayerAsync(pixels, width, height) {
-    if (!pixels || __mpxEncodedLayers.has(pixels)) return;
+// The layer as a PNG blob, encoded in the encoder worker. If the worker fails the
+// layer is encoded on the main thread, with a warning: still correct, only slower.
+async function __mpxEncodeLayerBlob(pixels, width, height) {
     const id = ++__mpxEncoder.next;
-    let png;
     try {
-        png = await new Promise((resolve, reject) => {
+        return await new Promise((resolve, reject) => {
             __mpxEncoder.jobs.set(id, { resolve, reject });
             __mpxEncoderWorker().postMessage({ id, pixels, width, height });
         });
     } catch (error) {
         __mpxEncoder.jobs.delete(id);
         console.warn('[mpx] layer encoder worker failed; encoding on the main thread', error);
-        __mpxEncodeLayer(pixels, width, height);
-        return;
+        const blob = await new Promise(resolve => __mpxPackLayer(pixels, width, height).toBlob(resolve, 'image/png'));
+        if (!blob) throw new Error('Could not encode a layer');
+        return blob;
     }
-    __mpxEncodedLayers.set(pixels, png);
 }
 
 function __mpxProject() {
@@ -11606,7 +11619,7 @@ function __mpxProject() {
     return __mpxAssembleProject(paint);
 }
 
-// Builds the project from the layers as stored; a layer not encoded yet is encoded here.
+// The whole project with every picture inline: a .cfs file, or the hand-over to a remounted panel.
 function __mpxAssembleProject(paint) {
     const { width, height } = paint.canvas;
     const { layers, active } = paint._mpxLayers;
@@ -11614,23 +11627,46 @@ function __mpxAssembleProject(paint) {
         layers: layers.map(({ pixels, ...layer }) => ({ ...layer, png: __mpxEncodeLayer(pixels, width, height) })) };
 }
 
-// Encodes changed layers asynchronously, then assembles the project. The canvas is
-// read back once, up front; a stroke that ends while encoding stores its layer at
-// stroke end, and assembly encodes that layer synchronously, so the result matches
-// the stored layers at the moment it is returned.
-async function __mpxProjectAsync() {
+// Uploads every layer the host does not hold yet through `upload(blob) -> name`, then
+// returns the manifest naming each layer's picture. The canvas is read back once, up
+// front; a stroke that ends during an upload stores a new buffer, which the next round
+// uploads. Returns null when the save has to wait (resize, restore, or painting that
+// keeps outrunning the uploads); the caller keeps its dirty flag and tries again.
+async function __mpxManifestAsync(upload) {
+    if (__mpxRestoreFailed) throw Object.assign(new Error('The saved painting could not be loaded'), { code: 'restore-failed' });
     const paint = __mpxPainter();
     if (!paint?._mpxLayers || __mpxRestoringLayers || __mpxResizeBusy) return null;
     __mpxCaptureLayer(paint);
     const { width, height } = paint.canvas;
-    for (const { pixels } of paint._mpxLayers.layers) await __mpxEncodeLayerAsync(pixels, width, height);
-    if (paint !== __mpxPainter()) {
-        // Resize or remount mid-encode: callers keep their dirty flag and save the new painter later.
-        console.info('[mpx] painter replaced during layer encode; save deferred');
-        return null;
+    for (let round = 0; round < 3; round++) {
+        if (paint !== __mpxPainter() || __mpxRestoringLayers || __mpxResizeBusy) {
+            console.info('[mpx] painter replaced or busy during layer upload; save deferred');
+            return null;
+        }
+        const { layers, active } = paint._mpxLayers;
+        const unnamed = layers.map(layer => layer.pixels).filter(pixels => pixels && !__mpxLayerNames.has(pixels));
+        if (!unnamed.length) {
+            return { version: __mpxManifestVersion, width, height, active, savedAt: Date.now(),
+                layers: layers.map(({ pixels, ...layer }) => ({ ...layer, layer: pixels ? __mpxLayerNames.get(pixels) : null })) };
+        }
+        for (const pixels of unnamed) __mpxLayerNames.set(pixels, await upload(await __mpxEncodeLayerBlob(pixels, width, height)));
     }
-    if (__mpxRestoringLayers || __mpxResizeBusy) return null;
-    return __mpxAssembleProject(paint);
+    console.info('[mpx] layers kept changing during upload; save deferred');
+    return null;
+}
+
+// The host no longer holds these pictures: forget them so the next save uploads them again.
+function __mpxForgetLayerNames(names) {
+    const gone = new Set(names);
+    for (const { pixels } of __mpxPainter()?._mpxLayers?.layers ?? []) {
+        if (pixels && gone.has(__mpxLayerNames.get(pixels))) __mpxLayerNames.delete(pixels);
+    }
+}
+
+// The host has the painting: drop what 0.12 and earlier left in localStorage.
+function __mpxForgetLocalProject() {
+    localStorage.removeItem(__mpxLegacyProjectKey);
+    localStorage.removeItem(paletteStorage.key);
 }
 
 function __mpxReadLayerImage(url, width, height) {
@@ -11648,12 +11684,17 @@ function __mpxReadLayerImage(url, width, height) {
     });
 }
 
-// Version 2 replaced the layer flags `spectral` and `pushBelow` with `mix`.
+// Version 2 replaced the layer flags `spectral` and `pushBelow` with `mix`. A .cfs
+// file is version 2, every picture inline as `png`.
 const __mpxProjectVersion = 2;
+// Version 3 is what the host saves: the fields of version 2, with each picture named
+// by `layer` (its hash in the host's layer store) instead of carried inline.
+const __mpxManifestVersion = 3;
+const __mpxLayerHash = /^[0-9a-f]{64}$/;
 
 // Brings a layer of any supported version to the current fields, or throws.
 function __mpxMigrateLayer(layer, version) {
-    if (version === 2) {
+    if (version === 2 || version === 3) {
         if (!__mpxMixModes.includes(layer.mix)) throw new Error('Invalid layer mix');
         return layer;
     }
@@ -11667,21 +11708,24 @@ function __mpxMigrateLayer(layer, version) {
 
 async function __mpxDecodeProject(project, width, height) {
     const { version, width: w, height: h, active, layers } = project;
-    if ((version !== 1 && version !== 2) || !Number.isInteger(w) || !Number.isInteger(h) ||
+    if (![1, 2, __mpxManifestVersion].includes(version) || !Number.isInteger(w) || !Number.isInteger(h) ||
         w < 1 || h < 1 || w > 4096 || h > 4096 ||
         !Array.isArray(layers) || !layers.length || layers.length > __mpxLayerLimit ||
         new Set(layers.map(layer => layer.id)).size !== layers.length ||
         !layers.some(layer => layer.id === active)) throw new Error('Invalid layered project');
     const decoded = [];
     for (const layer of layers) {
-        const { id, name, visible, locked, opacity, mix, png } = __mpxMigrateLayer(layer, version);
+        const { id, name, visible, locked, opacity, mix, png, layer: hash } = __mpxMigrateLayer(layer, version);
+        const named = version === __mpxManifestVersion;
         if (!Number.isSafeInteger(id) || id < 1 || typeof name !== 'string' ||
             typeof visible !== 'boolean' || typeof locked !== 'boolean' ||
             !Number.isFinite(opacity) || opacity < 0 || opacity > 1 ||
-            (png !== null && !/^data:image\/png;base64,/.test(png))) throw new Error('Invalid layer');
+            (named ? hash !== null && !__mpxLayerHash.test(hash)
+                : png !== null && !/^data:image\/png;base64,/.test(png))) throw new Error('Invalid layer');
+        const source = named ? hash && '/mpx/canvas/layer?hash=' + hash : png;
         let pixels = null;
-        if (png) {
-            const packed = await __mpxReadLayerImage(png, w * 2, h);
+        if (source) {
+            const packed = await __mpxReadLayerImage(source, w * 2, h);
             pixels = new Uint8ClampedArray(w * h * 4);
             for (let y = 0; y < h; y++) {
                 for (let x = 0; x < w; x++) {
@@ -11692,8 +11736,10 @@ async function __mpxDecodeProject(project, width, height) {
                 }
             }
         }
-        decoded.push({ id, name: name.slice(0, 64), visible, locked, opacity, mix,
-            pixels: __mpxResampleLayer(pixels, w, h, width, height) });
+        const sized = __mpxResampleLayer(pixels, w, h, width, height);
+        // Unchanged size: these are exactly the pixels stored under that name.
+        if (named && sized && sized === pixels) __mpxLayerNames.set(sized, hash);
+        decoded.push({ id, name: name.slice(0, 64), visible, locked, opacity, mix, pixels: sized });
     }
     return { active, layers: decoded };
 }
@@ -11703,7 +11749,7 @@ async function __mpxRestoreLayers(paint, hostProject) {
     const state = __mpxLayerState(paint);
     __mpxRestoringLayers = true;
     try {
-        const raw = localStorage.getItem(__mpxProjectKey);
+        const raw = localStorage.getItem(__mpxLegacyProjectKey);
         const local = raw ? JSON.parse(raw) : null;
         const project = local && (!hostProject || (local.savedAt || 0) >= (hostProject.savedAt || 0))
             ? local : hostProject;
@@ -11717,7 +11763,8 @@ async function __mpxRestoreLayers(paint, hostProject) {
         }
     } catch (error) {
         console.warn('[mpx] layered project restore failed', error);
-        alert('Could not restore the saved layer project.');
+        __mpxRestoreFailed = true;
+        alert('Could not restore the saved layer project. Saving is paused until you change the painting, so the saved copy is not replaced.');
     } finally {
         __mpxLoadActiveLayer(paint);
         paint.clearHistory();
@@ -12059,20 +12106,6 @@ function __mpxSample(points) {
     return out;
 }
 
-// Stores a project the caller already built; callers choose sync (__mpxProject)
-// or async (__mpxProjectAsync) encoding themselves.
-function __mpxSaveNow(project) {
-    if (!project) return false;
-    try {
-        localStorage.setItem(__mpxProjectKey, JSON.stringify(project));
-        localStorage.removeItem(paletteStorage.key);
-        return true;
-    } catch (error) {
-        console.warn('[mpx] save failed', error);
-        return false;
-    }
-}
-
 function __mpxClearCanvas() {
     const livePainter = __mpxPainter();
     if (!livePainter || isDrawing || __mpxAgentPainting || !__mpxCanPaint()) return false;
@@ -12120,7 +12153,6 @@ async function __mpxResizeTo(width) {
     const livePainter = __mpxPainter();
     if (!livePainter) return { ok: false, reason: 'canvas-not-ready' };
     if (isDrawing || __mpxAgentPainting || __mpxRestoringLayers) return { ok: false, reason: 'canvas-busy' };
-    __mpxSaveNow(__mpxProject());
     __mpxResizeBusy = true;
     try {
         await _commitResize(target);
@@ -12411,7 +12443,13 @@ return {
         return () => __mpxLayerListeners.delete(callback);
     },
     project: __mpxProject,
-    projectAsync: __mpxProjectAsync,
+    manifest: __mpxManifestAsync,
+    forgetLayerNames: __mpxForgetLayerNames,
+    forgetLocalProject: __mpxForgetLocalProject,
+    onChange: function (callback) {
+        __mpxChangeListeners.add(callback);
+        return () => __mpxChangeListeners.delete(callback);
+    },
     importProject: __mpxImportProject,
     layerThumbnail: function (id) {
         const livePainter = __mpxPainter();
@@ -12438,8 +12476,6 @@ return {
     setMask: __mpxSetMask,
     stroke: __mpxStroke,
     sample: __mpxSample,
-    saveNow: () => __mpxSaveNow(__mpxProject()),
-    saveProject: __mpxSaveNow,
     clearCanvas: __mpxClearCanvas,
     undo: function () { try { undo(); } catch (_error) {} },
     redo: function () { try { redo(); } catch (_error) {} },
@@ -12638,35 +12674,82 @@ return {
       return pushState.chain;
     }
 
+    /** Store one layer picture on the host; answers the name it is stored under. */
+    async function uploadLayer(blob) {
+      const response = await fetch('/mpx/canvas/layer', { method: 'POST', headers: { 'content-type': 'image/png' }, body: blob });
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data || !data.ok) throw new Error('layer upload: ' + ((data && data.reason) || 'HTTP ' + response.status));
+      return data.hash;
+    }
+
+    /**
+     * Save the painting to the host, the only place it is kept: upload the layers that
+     * changed, then push the manifest naming them with the composite the model looks at.
+     * A closing panel still saves once (`reason` 'close').
+     * @returns {Promise<boolean>} whether the host saved it.
+     */
     async function pushOnce(controller, reason) {
-      if (controller.closed || !controller.sessionId) return false;
-      // Layer PNGs are encoded off the main thread; this push follows every pause in
-      // painting, so a synchronous encode would stall the brush each time.
-      const project = await controller.api.projectAsync();
-      if (!project || controller.closed) return false;
-      const dataUrl = snapshotDataUrl(controller);
-      if (!dataUrl) return false;
-      const meta = controller.api.state();
-      // Who changed the canvas last: a push that only carries the model's own strokes must
-      // not send it back to look at a picture it just painted.
-      meta.origin = controller.agentDirty ? 'agent' : 'user';
-      meta.reason = reason || 'change';
-      meta.viewport = { width: controller.api.el.width, height: controller.api.el.height };
-      controller.api.saveProject(project);
-      const body = JSON.stringify({ sessionId: controller.sessionId, png: dataUrl, meta, project });
-      pushState.lastSent = Date.now();
+      if ((controller.closed && reason !== 'close') || !controller.sessionId) return false;
       pushState.dirty = false;
-      return fetch('/mpx/canvas/push', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body,
-      }).then((response) => {
-        if (!response.ok) pushState.dirty = true;
-        return response.ok;
-      }).catch(() => {
+      try {
+        // The host answers 409 with the pictures it lacks (never sent, or swept): forget
+        // those names, upload them again, and push once more.
+        for (let attempt = 0; attempt < 2; attempt++) {
+          // Layer PNGs are encoded off the main thread; this push follows every pause in
+          // painting, so a synchronous encode would stall the brush each time.
+          const project = await controller.api.manifest(uploadLayer);
+          const dataUrl = project && snapshotDataUrl(controller);
+          if (!dataUrl) { pushState.dirty = true; return false; }
+          const meta = controller.api.state();
+          // Who changed the canvas last: a push that only carries the model's own strokes must
+          // not send it back to look at a picture it just painted.
+          meta.origin = controller.agentDirty ? 'agent' : 'user';
+          meta.reason = reason || 'change';
+          meta.viewport = { width: controller.api.el.width, height: controller.api.el.height };
+          pushState.lastSent = Date.now();
+          const response = await fetch('/mpx/canvas/push', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionId: controller.sessionId, png: dataUrl, meta, project }),
+          });
+          const data = await response.json().catch(() => null);
+          if (response.ok && data && data.ok) {
+            controller.api.forgetLocalProject();
+            noteSaved(controller, true);
+            return true;
+          }
+          if (response.status !== 409 || !data || !Array.isArray(data.missing)) {
+            throw new Error('push: ' + ((data && data.reason) || 'HTTP ' + response.status));
+          }
+          controller.api.forgetLayerNames(data.missing);
+        }
+        throw new Error('push: the host still lacks layer pictures after a retry');
+      } catch (error) {
         pushState.dirty = true;
+        console.warn('[mpx] save to host failed', error);
+        noteSaved(controller, false, error && error.code);
         return false;
-      });
+      }
+    }
+
+    /**
+     * Tell the user when saving starts failing and when it works again; the host is
+     * the only copy, so a failure must not pass unseen.
+     */
+    function noteSaved(controller, ok, code) {
+      const failing = !ok;
+      if (failing === Boolean(pushState.failing) && code === pushState.failCode) return;
+      const wasFailing = pushState.failing;
+      pushState.failing = failing;
+      pushState.failCode = code;
+      if (!controller.bodyEl || controller.closed) return;
+      if (failing) {
+        panelNotice(controller.bodyEl, code === 'restore-failed'
+          ? t('The saved painting could not be loaded, so saving is paused. Change the painting to save over it.')
+          : t('Could not save the painting to the host. It is only in this page; retrying.'));
+      } else if (wasFailing) {
+        panelNotice(controller.bodyEl, t('The painting is saved again.'));
+      }
     }
 
     function schedulePush(controller, delay) {
@@ -12894,6 +12977,8 @@ return {
       // Layer edits from the panel or the API happen off the canvas, so no pointerup
       // reports them; without this the host keeps the older layer stack.
       controller.offLayers = controller.api.onLayers(() => schedulePush(controller, 700));
+      // Every change the app itself would once have saved locally (undo, import, resize...).
+      controller.offChange = controller.api.onChange(() => schedulePush(controller, 700));
     }
 
     function stopSync(controller) {
@@ -12912,6 +12997,8 @@ return {
       controller.onKeyUp = null;
       if (controller.offLayers) controller.offLayers();
       controller.offLayers = null;
+      if (controller.offChange) controller.offChange();
+      controller.offChange = null;
     }
 
     // ------------------------------------------------------------------ mount
@@ -13589,9 +13676,8 @@ return {
 
       reloadMenu.querySelector('[data-mpx-reload-page]').addEventListener('click', () => {
         reloadMenu.hidden = true;
-        const stored = api.saveNow();
         pushNow(controller, 'reload').then((pushed) => {
-          if (stored || pushed) window.location.reload();
+          if (pushed) window.location.reload();
           else panelNotice(bodyEl, t('Could not save layers. The page is still open.'));
         });
       });
@@ -13878,7 +13964,7 @@ return {
      * Tear the panel down and mount it again on the same host.
      *
      * The labels are baked into the DOM when it is built, so a language change needs a fresh
-     * build; the painting itself is safe in localStorage and on the host before we drop it.
+     * build; the painting is handed to the new panel whole, and saved to the host once more.
      * @param {object} controller - the mounted panel.
      */
     function remountPanel(controller) {
@@ -13892,12 +13978,11 @@ return {
     function closeCanvas(controller) {
       controller.closed = true;
       stopSync(controller);
-      controller.api.saveNow();
       controller.rootEl.remove();
-      Promise.resolve(controller.opChain).finally(() => {
-        controller.api.saveNow();
-        controller.api.dispose();
-      });
+      // Ops already received land first, then one last save, then the painter goes.
+      Promise.resolve(controller.opChain)
+        .then(() => pushNow(controller, 'close'))
+        .finally(() => controller.api.dispose());
     }
 
     /** Rebuild the open panel after the host's language changed; a closed one re-mounts later. */

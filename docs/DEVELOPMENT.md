@@ -109,7 +109,9 @@
 
 ## 数据怎么走
 
-**看**：面板把画布缩到长边 ≤900 px、webp 0.92 → `POST /mpx/canvas/push` → 宿主内存 + （600 ms 防抖）落盘到 `<DSH_HOME>/canvas-state/<sessionId>.json` → `canvas_look` 把它作为图片附件交给模型。
+**存**：每次停笔约 0.7 秒后，面板把改过的图层编码成 PNG（在 worker 里，不卡笔）逐个 `POST /mpx/canvas/layer`，宿主按内容 SHA-256 存进 `<DSH_HOME>/canvas-state/pictures/` 并回名字；没改过的图层名字不变、不重传。然后 `POST /mpx/canvas/push` 只带图层清单（version 3：设置 + 每层图片名）和给模型看的合成图，宿主写完盘才回 200，面板据此知道存没存上。
+
+**看**：合成图（长边 ≤900 px、webp 0.92）随 push 一起到宿主 → `canvas_look` 把它作为图片附件交给模型。
 
 **画**：工具调用 → 宿主通过 SSE `GET /mpx/canvas/stream` 下发 `ops` → 面板逐笔落笔（一笔最多摊 16 帧，笔间留 200 ms，每笔一个独立历史帧）→ 面板 `POST /mpx/canvas/done` 回执，工具才返回，所以紧接着的 `canvas_look` 看到的是成品而不是半截。
 
@@ -126,13 +128,15 @@
 
 ## 会话与存储
 
-- 画布按**会话**隔离：面板的 localStorage 键带 `mpx:<sessionId>:` 前缀，宿主的快照文件按 sessionId 命名。
-- 落盘保留：最多 16 个文件 / 30 天，单帧超 4 MB 不落盘；每个文件原地覆盖，画得越久文件不会越大。
-- **跨重启不丢**：DSH 每次启动端口会变（浏览器 localStorage 按 origin 隔离），所以挂载时若本 origin 没有存档，面板会 `GET /mpx/canvas/last` 把宿主那帧写回 localStorage 再启动；宿主重启后也会从盘上懒加载。
+- **宿主是唯一存档**：画作只存在宿主，面板不再往 localStorage 写项目（0.12 及以前留在 localStorage 的项目会在启动时读一次，宿主存上后删掉）。DSH 每次启动端口会变、localStorage 跟着 origin 走，本来也靠不住。
+- 画布按**会话**隔离：状态文件 `canvas-state/<sessionId>.json` 只有清单和图片名，几 KB；图片放在所有会话共用的 `pictures/`，同一张图只存一份。
+- 落盘保留：最多 16 个会话 / 30 天。没有任何会话引用、且超过 10 分钟宽限期的图片会被清掉（启动时一次，之后最多每 10 分钟一次）。被清掉的图片若面板还以为宿主有，push 会收到 409 和缺的名字，面板重传后再推。
+- **存不上会说**：上传或 push 失败时面板弹提示「画作没能保存到宿主」，之后每 8 秒重试，恢复后再提示一次。存档读不出来时（图片丢了）面板不会拿空白画布覆盖它，会暂停保存，等你动了画布才覆盖。
+- **跨重启不丢**：挂载时面板 `GET /mpx/canvas/last` 取清单，按名字 `GET /mpx/canvas/layer?hash=` 取回每层；0.12 写的旧状态文件（图片内嵌）第一次读时自动搬进 `pictures/` 并改写。
 
 ## 已知限制
 
-- **一次一张画布**：一个会话一张，没有图层、没有选区、没有橡皮擦（清空是整张）。
+- **一次一张画布**：一个会话一张，最多 32 个图层；清空只清当前图层。
 - **撤销是单线的**：它画的和你画的混在同一条历史里，只能按顺序撤；它在落笔中途你按撤销，会让后面的帧被当作重做分支丢弃。
 - **快照是拉取的**：模型只在工具运行时才"看"，不能边画边盯；每次看画消耗一张图。
 - **只有 KM 引擎**：上游应用里基于 npm `mixbox` 的那个引擎、桌面宿主桥、更新器、公告弹窗都不在包里。
@@ -185,5 +189,5 @@ wetness, brush texture, pressure curve, smudge, undo/redo/clear), `canvas_sample
 (exact pixels) and `canvas_brushes` (a labelled swatch sheet painted by the engine, plus
 one line per brush — `circle`/`flat`/`soft` are opaque, `watercolor`/`dry`/`splatter` are
 not). Strokes are paced across frames and acknowledged, so a tool call returns
-only once the canvas really shows the finished stroke. Snapshots persist to
-`<DSH_HOME>/canvas-state/` and are restored on the next launch.
+only once the canvas really shows the finished stroke. The painting (every
+layer) persists to `<DSH_HOME>/canvas-state/` and is restored on the next launch.

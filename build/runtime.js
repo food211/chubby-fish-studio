@@ -29,6 +29,9 @@ window.__ModuleLoader__.load({
       "● Recording": "● 录制中",
       "recording failed": "录制失败",
       "Could not save layers. The page is still open.": "图层保存失败，页面仍然打开。",
+      "Could not save the painting to the host. It is only in this page; retrying.": "画作没能保存到宿主，目前只在这个页面里，正在重试。",
+      "The painting is saved again.": "画作已重新保存。",
+      "The saved painting could not be loaded, so saving is paused. Change the painting to save over it.": "保存的画作没能载入，已暂停保存。改动画布后才会覆盖保存。",
       "Reload the panel": "重载面板",
       "Reload the whole page": "重载整个界面",
       "Show the fish": "让肥鱼看看",
@@ -361,35 +364,82 @@ __MPX_VENDOR__
       return pushState.chain;
     }
 
+    /** Store one layer picture on the host; answers the name it is stored under. */
+    async function uploadLayer(blob) {
+      const response = await fetch('/mpx/canvas/layer', { method: 'POST', headers: { 'content-type': 'image/png' }, body: blob });
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data || !data.ok) throw new Error('layer upload: ' + ((data && data.reason) || 'HTTP ' + response.status));
+      return data.hash;
+    }
+
+    /**
+     * Save the painting to the host, the only place it is kept: upload the layers that
+     * changed, then push the manifest naming them with the composite the model looks at.
+     * A closing panel still saves once (`reason` 'close').
+     * @returns {Promise<boolean>} whether the host saved it.
+     */
     async function pushOnce(controller, reason) {
-      if (controller.closed || !controller.sessionId) return false;
-      // Layer PNGs are encoded off the main thread; this push follows every pause in
-      // painting, so a synchronous encode would stall the brush each time.
-      const project = await controller.api.projectAsync();
-      if (!project || controller.closed) return false;
-      const dataUrl = snapshotDataUrl(controller);
-      if (!dataUrl) return false;
-      const meta = controller.api.state();
-      // Who changed the canvas last: a push that only carries the model's own strokes must
-      // not send it back to look at a picture it just painted.
-      meta.origin = controller.agentDirty ? 'agent' : 'user';
-      meta.reason = reason || 'change';
-      meta.viewport = { width: controller.api.el.width, height: controller.api.el.height };
-      controller.api.saveProject(project);
-      const body = JSON.stringify({ sessionId: controller.sessionId, png: dataUrl, meta, project });
-      pushState.lastSent = Date.now();
+      if ((controller.closed && reason !== 'close') || !controller.sessionId) return false;
       pushState.dirty = false;
-      return fetch('/mpx/canvas/push', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body,
-      }).then((response) => {
-        if (!response.ok) pushState.dirty = true;
-        return response.ok;
-      }).catch(() => {
+      try {
+        // The host answers 409 with the pictures it lacks (never sent, or swept): forget
+        // those names, upload them again, and push once more.
+        for (let attempt = 0; attempt < 2; attempt++) {
+          // Layer PNGs are encoded off the main thread; this push follows every pause in
+          // painting, so a synchronous encode would stall the brush each time.
+          const project = await controller.api.manifest(uploadLayer);
+          const dataUrl = project && snapshotDataUrl(controller);
+          if (!dataUrl) { pushState.dirty = true; return false; }
+          const meta = controller.api.state();
+          // Who changed the canvas last: a push that only carries the model's own strokes must
+          // not send it back to look at a picture it just painted.
+          meta.origin = controller.agentDirty ? 'agent' : 'user';
+          meta.reason = reason || 'change';
+          meta.viewport = { width: controller.api.el.width, height: controller.api.el.height };
+          pushState.lastSent = Date.now();
+          const response = await fetch('/mpx/canvas/push', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionId: controller.sessionId, png: dataUrl, meta, project }),
+          });
+          const data = await response.json().catch(() => null);
+          if (response.ok && data && data.ok) {
+            controller.api.forgetLocalProject();
+            noteSaved(controller, true);
+            return true;
+          }
+          if (response.status !== 409 || !data || !Array.isArray(data.missing)) {
+            throw new Error('push: ' + ((data && data.reason) || 'HTTP ' + response.status));
+          }
+          controller.api.forgetLayerNames(data.missing);
+        }
+        throw new Error('push: the host still lacks layer pictures after a retry');
+      } catch (error) {
         pushState.dirty = true;
+        console.warn('[mpx] save to host failed', error);
+        noteSaved(controller, false, error && error.code);
         return false;
-      });
+      }
+    }
+
+    /**
+     * Tell the user when saving starts failing and when it works again; the host is
+     * the only copy, so a failure must not pass unseen.
+     */
+    function noteSaved(controller, ok, code) {
+      const failing = !ok;
+      if (failing === Boolean(pushState.failing) && code === pushState.failCode) return;
+      const wasFailing = pushState.failing;
+      pushState.failing = failing;
+      pushState.failCode = code;
+      if (!controller.bodyEl || controller.closed) return;
+      if (failing) {
+        panelNotice(controller.bodyEl, code === 'restore-failed'
+          ? t('The saved painting could not be loaded, so saving is paused. Change the painting to save over it.')
+          : t('Could not save the painting to the host. It is only in this page; retrying.'));
+      } else if (wasFailing) {
+        panelNotice(controller.bodyEl, t('The painting is saved again.'));
+      }
     }
 
     function schedulePush(controller, delay) {
@@ -617,6 +667,8 @@ __MPX_VENDOR__
       // Layer edits from the panel or the API happen off the canvas, so no pointerup
       // reports them; without this the host keeps the older layer stack.
       controller.offLayers = controller.api.onLayers(() => schedulePush(controller, 700));
+      // Every change the app itself would once have saved locally (undo, import, resize...).
+      controller.offChange = controller.api.onChange(() => schedulePush(controller, 700));
     }
 
     function stopSync(controller) {
@@ -635,6 +687,8 @@ __MPX_VENDOR__
       controller.onKeyUp = null;
       if (controller.offLayers) controller.offLayers();
       controller.offLayers = null;
+      if (controller.offChange) controller.offChange();
+      controller.offChange = null;
     }
 
     // ------------------------------------------------------------------ mount
@@ -1312,9 +1366,8 @@ __MPX_VENDOR__
 
       reloadMenu.querySelector('[data-mpx-reload-page]').addEventListener('click', () => {
         reloadMenu.hidden = true;
-        const stored = api.saveNow();
         pushNow(controller, 'reload').then((pushed) => {
-          if (stored || pushed) window.location.reload();
+          if (pushed) window.location.reload();
           else panelNotice(bodyEl, t('Could not save layers. The page is still open.'));
         });
       });
@@ -1601,7 +1654,7 @@ __MPX_VENDOR__
      * Tear the panel down and mount it again on the same host.
      *
      * The labels are baked into the DOM when it is built, so a language change needs a fresh
-     * build; the painting itself is safe in localStorage and on the host before we drop it.
+     * build; the painting is handed to the new panel whole, and saved to the host once more.
      * @param {object} controller - the mounted panel.
      */
     function remountPanel(controller) {
@@ -1615,12 +1668,11 @@ __MPX_VENDOR__
     function closeCanvas(controller) {
       controller.closed = true;
       stopSync(controller);
-      controller.api.saveNow();
       controller.rootEl.remove();
-      Promise.resolve(controller.opChain).finally(() => {
-        controller.api.saveNow();
-        controller.api.dispose();
-      });
+      // Ops already received land first, then one last save, then the painter goes.
+      Promise.resolve(controller.opChain)
+        .then(() => pushNow(controller, 'close'))
+        .finally(() => controller.api.dispose());
     }
 
     /** Rebuild the open panel after the host's language changed; a closed one re-mounts later. */

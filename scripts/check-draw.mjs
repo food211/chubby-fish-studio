@@ -63,7 +63,7 @@ export async function run() {
   routes.get('/mpx/canvas/stream')(streamReq, streamRes)
   await request('/mpx/canvas/push', 'POST', {
     sessionId: 'check',
-    png: 'data:image/webp;base64,AAAA',
+    png: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
     meta: { canvas: { width: 680, height: 572 } },
   })
   const exec = { agent: { session: { id: 'check' } } }

@@ -1017,8 +1017,25 @@ function __mpxResampleLayer(pixels, oldW, oldH, width, height) {
     return context.getImageData(0, 0, width, height).data;
 }
 
-const __mpxEncodedLayers = new WeakMap();
-const __mpxProjectKey = 'cfs_layers_v1';
+// The host stores each layer picture under the hash of its PNG; this maps a pixel
+// buffer to that name. Buffers are replaced, never edited, so a buffer with a name
+// still shows the picture stored under it, and a layer that did not change since the
+// last save is not uploaded again.
+const __mpxLayerNames = new WeakMap();
+// 0.12 and earlier kept the layer project in localStorage. It is read once to migrate
+// and deleted after the host has saved the painting; nothing writes it any more.
+const __mpxLegacyProjectKey = 'cfs_layers_v1';
+// Set when the saved painting could not be loaded: saving the blank stack would
+// replace it on the host. Cleared by the first change the user makes.
+let __mpxRestoreFailed = false;
+const __mpxChangeListeners = new Set();
+
+// Every place the app used to save the painting to localStorage calls this instead;
+// the panel runtime listens and saves to the host.
+function __mpxPaintingChanged() {
+    __mpxRestoreFailed = false;
+    for (const listener of __mpxChangeListeners) listener();
+}
 
 // Pack straight RGB and coverage into two opaque halves of a lossless PNG.
 // This bypasses 2D canvas premultiplication, including for alpha = 1/255.
@@ -1046,12 +1063,9 @@ function __mpxPackPixels(pixels, width, height) {
     return packed;
 }
 
+// A layer as a PNG data URL, for a .cfs file and for remounting the panel.
 function __mpxEncodeLayer(pixels, width, height) {
-    if (!pixels) return null;
-    if (__mpxEncodedLayers.has(pixels)) return __mpxEncodedLayers.get(pixels);
-    const png = __mpxPackLayer(pixels, width, height).toDataURL('image/png');
-    __mpxEncodedLayers.set(pixels, png);
-    return png;
+    return pixels ? __mpxPackLayer(pixels, width, height).toDataURL('image/png') : null;
 }
 
 // Packing and PNG compression of a large canvas block the main thread for tens of
@@ -1065,17 +1079,16 @@ self.onmessage = async ({ data: { id, pixels, width, height } }) => {
     try {
         const canvas = new OffscreenCanvas(width * 2, height);
         canvas.getContext('2d').putImageData(new ImageData(__mpxPackPixels(pixels, width, height), width * 2, height), 0, 0);
-        const png = new FileReaderSync().readAsDataURL(await canvas.convertToBlob({ type: 'image/png' }));
-        self.postMessage({ id, png });
+        self.postMessage({ id, blob: await canvas.convertToBlob({ type: 'image/png' }) });
     } catch (error) { self.postMessage({ id, error: String(error) }); }
 };`;
     const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
     const worker = new Worker(url);
     URL.revokeObjectURL(url);
-    worker.onmessage = ({ data: { id, png, error } }) => {
+    worker.onmessage = ({ data: { id, blob, error } }) => {
         const job = __mpxEncoder.jobs.get(id);
         __mpxEncoder.jobs.delete(id);
-        error ? job.reject(new Error(error)) : job.resolve(png);
+        error ? job.reject(new Error(error)) : job.resolve(blob);
     };
     worker.onerror = event => {
         const error = new Error('Layer encoder worker failed: ' + (event.message || 'unknown'));
@@ -1087,24 +1100,22 @@ self.onmessage = async ({ data: { id, pixels, width, height } }) => {
     return __mpxEncoder.worker = worker;
 }
 
-// Same result as __mpxEncodeLayer, computed in the encoder worker. If the worker
-// fails the layer is encoded on the main thread, with a warning: still correct, only slower.
-async function __mpxEncodeLayerAsync(pixels, width, height) {
-    if (!pixels || __mpxEncodedLayers.has(pixels)) return;
+// The layer as a PNG blob, encoded in the encoder worker. If the worker fails the
+// layer is encoded on the main thread, with a warning: still correct, only slower.
+async function __mpxEncodeLayerBlob(pixels, width, height) {
     const id = ++__mpxEncoder.next;
-    let png;
     try {
-        png = await new Promise((resolve, reject) => {
+        return await new Promise((resolve, reject) => {
             __mpxEncoder.jobs.set(id, { resolve, reject });
             __mpxEncoderWorker().postMessage({ id, pixels, width, height });
         });
     } catch (error) {
         __mpxEncoder.jobs.delete(id);
         console.warn('[mpx] layer encoder worker failed; encoding on the main thread', error);
-        __mpxEncodeLayer(pixels, width, height);
-        return;
+        const blob = await new Promise(resolve => __mpxPackLayer(pixels, width, height).toBlob(resolve, 'image/png'));
+        if (!blob) throw new Error('Could not encode a layer');
+        return blob;
     }
-    __mpxEncodedLayers.set(pixels, png);
 }
 
 function __mpxProject() {
@@ -1114,7 +1125,7 @@ function __mpxProject() {
     return __mpxAssembleProject(paint);
 }
 
-// Builds the project from the layers as stored; a layer not encoded yet is encoded here.
+// The whole project with every picture inline: a .cfs file, or the hand-over to a remounted panel.
 function __mpxAssembleProject(paint) {
     const { width, height } = paint.canvas;
     const { layers, active } = paint._mpxLayers;
@@ -1122,23 +1133,46 @@ function __mpxAssembleProject(paint) {
         layers: layers.map(({ pixels, ...layer }) => ({ ...layer, png: __mpxEncodeLayer(pixels, width, height) })) };
 }
 
-// Encodes changed layers asynchronously, then assembles the project. The canvas is
-// read back once, up front; a stroke that ends while encoding stores its layer at
-// stroke end, and assembly encodes that layer synchronously, so the result matches
-// the stored layers at the moment it is returned.
-async function __mpxProjectAsync() {
+// Uploads every layer the host does not hold yet through `upload(blob) -> name`, then
+// returns the manifest naming each layer's picture. The canvas is read back once, up
+// front; a stroke that ends during an upload stores a new buffer, which the next round
+// uploads. Returns null when the save has to wait (resize, restore, or painting that
+// keeps outrunning the uploads); the caller keeps its dirty flag and tries again.
+async function __mpxManifestAsync(upload) {
+    if (__mpxRestoreFailed) throw Object.assign(new Error('The saved painting could not be loaded'), { code: 'restore-failed' });
     const paint = __mpxPainter();
     if (!paint?._mpxLayers || __mpxRestoringLayers || __mpxResizeBusy) return null;
     __mpxCaptureLayer(paint);
     const { width, height } = paint.canvas;
-    for (const { pixels } of paint._mpxLayers.layers) await __mpxEncodeLayerAsync(pixels, width, height);
-    if (paint !== __mpxPainter()) {
-        // Resize or remount mid-encode: callers keep their dirty flag and save the new painter later.
-        console.info('[mpx] painter replaced during layer encode; save deferred');
-        return null;
+    for (let round = 0; round < 3; round++) {
+        if (paint !== __mpxPainter() || __mpxRestoringLayers || __mpxResizeBusy) {
+            console.info('[mpx] painter replaced or busy during layer upload; save deferred');
+            return null;
+        }
+        const { layers, active } = paint._mpxLayers;
+        const unnamed = layers.map(layer => layer.pixels).filter(pixels => pixels && !__mpxLayerNames.has(pixels));
+        if (!unnamed.length) {
+            return { version: __mpxManifestVersion, width, height, active, savedAt: Date.now(),
+                layers: layers.map(({ pixels, ...layer }) => ({ ...layer, layer: pixels ? __mpxLayerNames.get(pixels) : null })) };
+        }
+        for (const pixels of unnamed) __mpxLayerNames.set(pixels, await upload(await __mpxEncodeLayerBlob(pixels, width, height)));
     }
-    if (__mpxRestoringLayers || __mpxResizeBusy) return null;
-    return __mpxAssembleProject(paint);
+    console.info('[mpx] layers kept changing during upload; save deferred');
+    return null;
+}
+
+// The host no longer holds these pictures: forget them so the next save uploads them again.
+function __mpxForgetLayerNames(names) {
+    const gone = new Set(names);
+    for (const { pixels } of __mpxPainter()?._mpxLayers?.layers ?? []) {
+        if (pixels && gone.has(__mpxLayerNames.get(pixels))) __mpxLayerNames.delete(pixels);
+    }
+}
+
+// The host has the painting: drop what 0.12 and earlier left in localStorage.
+function __mpxForgetLocalProject() {
+    localStorage.removeItem(__mpxLegacyProjectKey);
+    localStorage.removeItem(paletteStorage.key);
 }
 
 function __mpxReadLayerImage(url, width, height) {
@@ -1156,12 +1190,17 @@ function __mpxReadLayerImage(url, width, height) {
     });
 }
 
-// Version 2 replaced the layer flags `spectral` and `pushBelow` with `mix`.
+// Version 2 replaced the layer flags `spectral` and `pushBelow` with `mix`. A .cfs
+// file is version 2, every picture inline as `png`.
 const __mpxProjectVersion = 2;
+// Version 3 is what the host saves: the fields of version 2, with each picture named
+// by `layer` (its hash in the host's layer store) instead of carried inline.
+const __mpxManifestVersion = 3;
+const __mpxLayerHash = /^[0-9a-f]{64}$/;
 
 // Brings a layer of any supported version to the current fields, or throws.
 function __mpxMigrateLayer(layer, version) {
-    if (version === 2) {
+    if (version === 2 || version === 3) {
         if (!__mpxMixModes.includes(layer.mix)) throw new Error('Invalid layer mix');
         return layer;
     }
@@ -1175,21 +1214,24 @@ function __mpxMigrateLayer(layer, version) {
 
 async function __mpxDecodeProject(project, width, height) {
     const { version, width: w, height: h, active, layers } = project;
-    if ((version !== 1 && version !== 2) || !Number.isInteger(w) || !Number.isInteger(h) ||
+    if (![1, 2, __mpxManifestVersion].includes(version) || !Number.isInteger(w) || !Number.isInteger(h) ||
         w < 1 || h < 1 || w > 4096 || h > 4096 ||
         !Array.isArray(layers) || !layers.length || layers.length > __mpxLayerLimit ||
         new Set(layers.map(layer => layer.id)).size !== layers.length ||
         !layers.some(layer => layer.id === active)) throw new Error('Invalid layered project');
     const decoded = [];
     for (const layer of layers) {
-        const { id, name, visible, locked, opacity, mix, png } = __mpxMigrateLayer(layer, version);
+        const { id, name, visible, locked, opacity, mix, png, layer: hash } = __mpxMigrateLayer(layer, version);
+        const named = version === __mpxManifestVersion;
         if (!Number.isSafeInteger(id) || id < 1 || typeof name !== 'string' ||
             typeof visible !== 'boolean' || typeof locked !== 'boolean' ||
             !Number.isFinite(opacity) || opacity < 0 || opacity > 1 ||
-            (png !== null && !/^data:image\/png;base64,/.test(png))) throw new Error('Invalid layer');
+            (named ? hash !== null && !__mpxLayerHash.test(hash)
+                : png !== null && !/^data:image\/png;base64,/.test(png))) throw new Error('Invalid layer');
+        const source = named ? hash && '/mpx/canvas/layer?hash=' + hash : png;
         let pixels = null;
-        if (png) {
-            const packed = await __mpxReadLayerImage(png, w * 2, h);
+        if (source) {
+            const packed = await __mpxReadLayerImage(source, w * 2, h);
             pixels = new Uint8ClampedArray(w * h * 4);
             for (let y = 0; y < h; y++) {
                 for (let x = 0; x < w; x++) {
@@ -1200,8 +1242,10 @@ async function __mpxDecodeProject(project, width, height) {
                 }
             }
         }
-        decoded.push({ id, name: name.slice(0, 64), visible, locked, opacity, mix,
-            pixels: __mpxResampleLayer(pixels, w, h, width, height) });
+        const sized = __mpxResampleLayer(pixels, w, h, width, height);
+        // Unchanged size: these are exactly the pixels stored under that name.
+        if (named && sized && sized === pixels) __mpxLayerNames.set(sized, hash);
+        decoded.push({ id, name: name.slice(0, 64), visible, locked, opacity, mix, pixels: sized });
     }
     return { active, layers: decoded };
 }
@@ -1211,7 +1255,7 @@ async function __mpxRestoreLayers(paint, hostProject) {
     const state = __mpxLayerState(paint);
     __mpxRestoringLayers = true;
     try {
-        const raw = localStorage.getItem(__mpxProjectKey);
+        const raw = localStorage.getItem(__mpxLegacyProjectKey);
         const local = raw ? JSON.parse(raw) : null;
         const project = local && (!hostProject || (local.savedAt || 0) >= (hostProject.savedAt || 0))
             ? local : hostProject;
@@ -1225,7 +1269,8 @@ async function __mpxRestoreLayers(paint, hostProject) {
         }
     } catch (error) {
         console.warn('[mpx] layered project restore failed', error);
-        alert('Could not restore the saved layer project.');
+        __mpxRestoreFailed = true;
+        alert('Could not restore the saved layer project. Saving is paused until you change the painting, so the saved copy is not replaced.');
     } finally {
         __mpxLoadActiveLayer(paint);
         paint.clearHistory();

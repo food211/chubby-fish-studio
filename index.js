@@ -6,7 +6,8 @@
  * the agent's strokes back to the open panel over a Server-Sent Events stream.
  *
  * Wire surface (same origin as the GUI, loopback only):
- *   POST /mpx/canvas/push    { sessionId, png: dataURL, meta }
+ *   POST /mpx/canvas/push    { sessionId, png: dataURL, meta, project: layer manifest }
+ *   POST /mpx/canvas/layer   PNG bytes -> { hash }   (GET ?hash= reads one back)
  *   GET  /mpx/canvas/stream?sessionId=...   -> `ops` events
  *   POST /mpx/canvas/render  { sessionId, id, png }   <- a glance or a zoom
  */
@@ -54,6 +55,7 @@ const SAVE_PATH = '/mpx/canvas/save'
 const OPEN_PATH = '/mpx/canvas/open'
 const SETTINGS_PATH = '/mpx/canvas/settings'
 const LAST_PATH = '/mpx/canvas/last'
+const LAYER_PATH = '/mpx/canvas/layer'
 const DEBUG_PATH = '/mpx/canvas/debug'
 
 /**
@@ -74,6 +76,7 @@ const clampIntoRange = (value, low, high) => (Number.isFinite(value) ? Math.min(
 
 import { createHash, randomUUID } from 'node:crypto'
 import { polygonFill } from './polygon-fill.js'
+import { createLayerStore, isLayerHash, manifestProblem, namesIn, pictureType } from './layer-store.js'
 import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
@@ -84,7 +87,8 @@ import { fileURLToPath } from 'node:url'
 // a painting never grows; only the number of sessions can grow, and that is capped.
 const MAX_STATE_FILES = 16
 const MAX_STATE_AGE_MS = 30 * 24 * 60 * 60 * 1000
-const MAX_SNAPSHOT_CHARS = 4 * 1024 * 1024
+/** At most this often the layer folder is swept for pictures no session names any more. */
+const LAYER_SWEEP_INTERVAL_MS = 10 * 60 * 1000
 const MAX_MEMORY_SNAPSHOTS = 24
 /** How long a glance or a zoom waits for the panel to paint one out. */
 const RENDER_TIMEOUT_MS = 6000
@@ -160,6 +164,8 @@ function resolveHarnessHome() {
 // pushes again.
 const HARNESS_HOME = resolveHarnessHome()
 const STATE_DIR = join(HARNESS_HOME, 'canvas-state')
+/** Layer pictures and composites, named by content hash and shared by every session (layer-store.js). */
+const PICTURE_DIR = join(STATE_DIR, 'pictures')
 const NOTES_DIR = join(HARNESS_HOME, 'canvas-notes')
 /** Recorded drawing clips land here, one webm per recording. */
 const RECORD_DIR = join(HARNESS_HOME, 'canvas-recordings')
@@ -179,6 +185,8 @@ function stateFileName(sessionId) {
   return `${String(sessionId).replace(/[^A-Za-z0-9._-]/g, '_')}.json`
 }
 const MAX_BODY_BYTES = 16 * 1024 * 1024
+/** One layer picture: twice the canvas width of lossless RGBA, which noise barely compresses. */
+const LAYER_BODY_BYTES = 32 * 1024 * 1024
 // Most layers a project may hold; the panel enforces the same number (build/layers-runtime.js).
 const LAYER_LIMIT = 32
 const SNAPSHOT_TTL_MS = 30 * 60 * 1000
@@ -547,10 +555,9 @@ export function apply(ctx) {
   const pendingSamples = new Map()
   /** @type {Map<string, (result: true | 'layer-unavailable') => void>} */
   const pendingDone = new Map()
-  /** @type {Map<string, NodeJS.Timeout>} */
-  const writeTimers = new Map()
   /** @type {Map<string, Promise<void>>} */
   const writeChains = new Map()
+  const layerStore = createLayerStore(PICTURE_DIR, renameReplacing)
   /** @type {Map<string, (payload: { png?: string }) => void>} */
   const pendingRenders = new Map()
   /** @type {Map<string, (payload: unknown) => void>} */
@@ -647,13 +654,33 @@ export function apply(ctx) {
     const fileName = stateFileName(sessionId)
     for (const dir of [STATE_DIR, LEGACY_STATE_DIR]) {
       if (!dir) continue
+      let data
       try {
-        const text = await readFile(join(dir, fileName), 'utf8')
-        const data = JSON.parse(text)
-        if (!data || typeof data.png !== 'string') continue
-        return { png: data.png, meta: data.meta ?? null, project: data.project ?? null, at: Number(data.at) || 0 }
+        data = JSON.parse(await readFile(join(dir, fileName), 'utf8'))
       } catch {
-        // try the next location
+        continue // no file here, try the next location
+      }
+      try {
+        if (isLayerHash(data?.composite)) {
+          const bytes = await layerStore.read(data.composite)
+          const png = `data:${pictureType(bytes)};base64,` + bytes.toString('base64')
+          return { png, meta: data.meta ?? null, project: data.project ?? null, at: Number(data.at) || 0 }
+        }
+        if (typeof data?.png === 'string') {
+          // Written by 0.12 or earlier, every picture inline: move them into the layer store once.
+          const entry = {
+            png: data.png,
+            meta: data.meta ?? null,
+            project: data.project ? await layerStore.fromInlineProject(data.project) : null,
+            at: Number(data.at) || 0,
+          }
+          await writeState(sessionId, entry)
+          ctx.logger?.info?.(`canvas-state: moved ${fileName} to the layer store`)
+          return entry
+        }
+        ctx.logger?.warn?.(`canvas-state: ${join(dir, fileName)} holds no painting`)
+      } catch (error) {
+        ctx.logger?.warn?.(`canvas-state: cannot read ${join(dir, fileName)}: ${String(error && error.message || error)}`)
       }
     }
     return undefined
@@ -691,51 +718,91 @@ export function apply(ctx) {
   }
 
   /**
-   * Write one session's snapshot to disk, debounced per session. Writes of one
-   * session run one after another: the debounce only holds back timers that have
-   * not fired, so without the chain a slow write could still be renaming when the
-   * next one starts.
+   * Save one session's snapshot before answering the push that carried it, so the
+   * panel learns a failed save from the reply. Writes of one session run one after
+   * another; a write whose snapshot was already replaced is skipped, the newer
+   * write behind it covers it.
    * @param {string} sessionId - session identity.
+   * @param {object} entry - the snapshot just pushed.
+   * @returns {Promise<void>} settles when it is on disk; rejects if it could not be written.
    */
-  function schedulePersist(sessionId) {
-    if (writeTimers.has(sessionId)) clearTimeout(writeTimers.get(sessionId))
-    writeTimers.set(sessionId, setTimeout(() => {
-      writeTimers.delete(sessionId)
-      const write = (writeChains.get(sessionId) ?? Promise.resolve()).then(() => persistSnapshot(sessionId))
-      writeChains.set(sessionId, write)
-      write.finally(() => { if (writeChains.get(sessionId) === write) writeChains.delete(sessionId) })
-    }, 600))
+  function persistSnapshot(sessionId, entry) {
+    const write = (writeChains.get(sessionId) ?? Promise.resolve())
+      .catch(() => {})
+      .then(() => {
+        const current = snapshots.get(sessionId)
+        return current && current !== entry ? undefined : writeState(sessionId, entry)
+      })
+    writeChains.set(sessionId, write)
+    write.finally(() => { if (writeChains.get(sessionId) === write) writeChains.delete(sessionId) }).catch(() => {})
+    return write
   }
 
   /**
-   * Write the session's current snapshot through a temp file and an atomic rename.
+   * Write a session's state file: the composite goes into the layer store like any
+   * layer picture, the file keeps its name next to the layer manifest.
    * @param {string} sessionId - session identity.
+   * @param {{ png: string, meta: unknown, project: unknown, at: number }} entry - the snapshot.
    */
-  async function persistSnapshot(sessionId) {
-    const entry = snapshots.get(sessionId)
-    if (!entry) return
-    if (entry.png.length > MAX_SNAPSHOT_CHARS) {
-      ctx.logger?.warn?.(`canvas-state: snapshot is ${entry.png.length} chars, over the ${MAX_SNAPSHOT_CHARS} cap; not persisted`)
-      return
-    }
+  async function writeState(sessionId, entry) {
+    const parsed = parseDataUrl(entry.png)
+    if (!parsed) throw new Error('the composite is not a picture')
+    const composite = await layerStore.put(parsed.bytes)
     const target = join(STATE_DIR, stateFileName(sessionId))
     const temp = target + '.' + randomUUID() + '.tmp'
     try {
       await mkdir(STATE_DIR, { recursive: true })
-      await writeFile(
-        temp,
-        JSON.stringify({ png: entry.png, meta: entry.meta ?? null, project: entry.project ?? null, at: entry.at }),
-        'utf8',
-      )
-      // A newer snapshot has its own write queued behind this one.
-      if (snapshots.get(sessionId) !== entry) return
+      await writeFile(temp, JSON.stringify({ composite, meta: entry.meta ?? null, project: entry.project ?? null, at: entry.at }), 'utf8')
       await renameReplacing(temp, target)
-      await pruneStateFiles()
-    } catch (error) {
-      ctx.logger?.warn?.(`canvas-state write failed: ${String(error && error.message || error)}`)
     } finally {
       await unlink(temp).catch(() => {})
     }
+    await pruneStateFiles()
+    sweepLayers()
+  }
+
+  let lastSweep = 0
+  let storeTurn = Promise.resolve()
+  /**
+   * Run one step that reads which pictures are named, alone: a sweep, or a push
+   * checking its pictures and recording its manifest.
+   * @template T
+   * @param {() => Promise<T>} step - the step.
+   * @returns {Promise<T>} its result.
+   */
+  function inStoreTurn(step) {
+    const run = storeTurn.then(step, step)
+    storeTurn = run.catch(() => {})
+    return run
+  }
+  /**
+   * Delete layer pictures no saved or in-memory session names, at most once per
+   * LAYER_SWEEP_INTERVAL_MS. Runs in the background; a failure is logged.
+   * @param {boolean} [force] - sweep now regardless of the interval.
+   */
+  function sweepLayers(force = false) {
+    if (!force && Date.now() - lastSweep < LAYER_SWEEP_INTERVAL_MS) return
+    lastSweep = Date.now()
+    inStoreTurn(async () => {
+      const named = new Set()
+      for (const entry of snapshots.values()) for (const name of namesIn(entry.project)) named.add(name)
+      let files = []
+      try { files = (await readdir(STATE_DIR)).filter(name => name.endsWith('.json')) } catch { return }
+      for (const file of files) {
+        let data
+        try {
+          data = JSON.parse(await readFile(join(STATE_DIR, file), 'utf8'))
+        } catch (error) {
+          // A state file that cannot be read may still name pictures: keep everything.
+          ctx.logger?.warn?.(`canvas-state: sweep skipped, cannot read ${file}: ${String(error && error.message || error)}`)
+          return
+        }
+        if (isLayerHash(data?.composite)) named.add(data.composite)
+        for (const name of namesIn(data?.project)) named.add(name)
+      }
+      const removed = await layerStore.collect(named)
+      if (removed) ctx.logger?.info?.(`canvas-state: removed ${removed} layer pictures no session uses`)
+    }).catch(error => ctx.logger?.warn?.(`canvas-state: layer sweep failed: ${String(error && error.message || error)}`))
   }
 
   /**
@@ -786,7 +853,7 @@ export function apply(ctx) {
       }
       const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : ''
       const parsed = parseDataUrl(payload?.png)
-      if (!sessionId || !parsed) { json(res, 400, { ok: false, reason: 'bad-payload' }); return }
+      if (!sessionId || !parsed || !pictureType(parsed.bytes)) { json(res, 400, { ok: false, reason: 'bad-payload' }); return }
       const rawMeta = payload?.meta ?? null
       // The panel tags each push with whatever changed the canvas last. A push that only
       // carries the model's own strokes must not invalidate the look it just took, or the
@@ -795,13 +862,18 @@ export function apply(ctx) {
       const meta = rawMeta && typeof rawMeta === 'object' ? { ...rawMeta } : rawMeta
       if (meta && typeof meta === 'object') delete meta.origin
       const project = payload.project ?? null
-      if (project !== null && ((project.version !== 1 && project.version !== 2) || !Array.isArray(project.layers) ||
-        project.layers.length < 1 || project.layers.length > LAYER_LIMIT)) {
-        json(res, 400, { ok: false, reason: 'bad-layer-project' })
-        return
-      }
+      const problem = project === null ? undefined : manifestProblem(project, LAYER_LIMIT)
+      if (problem) { json(res, 400, { ok: false, reason: 'bad-layer-project', problem }); return }
+      // Each picture is uploaded before the push that names it; one missing was never
+      // sent or has been swept, and the panel sends it again.
+      // Checked and recorded in one store turn, so a sweep cannot delete a picture between.
       const entry = { png: payload.png, meta, project, at: Date.now() }
-      snapshots.set(sessionId, entry)
+      const missing = await inStoreTurn(async () => {
+        const absent = project === null ? [] : await layerStore.missing(project)
+        if (!absent.length) snapshots.set(sessionId, entry)
+        return absent
+      })
+      if (missing.length) { json(res, 409, { ok: false, reason: 'missing-layers', missing }); return }
       const paintedAt = ownDrawAt.get(sessionId) || 0
       if (lastSeen.has(sessionId) && (origin === 'agent' || Date.now() - paintedAt <= OWN_DRAW_GRACE_MS)) {
         lastSeen.set(sessionId, stampOf(entry))
@@ -813,7 +885,14 @@ export function apply(ctx) {
           .sort((left, right) => (left[1].at || 0) - (right[1].at || 0))[0]
         if (oldest) snapshots.delete(oldest[0])
       }
-      schedulePersist(sessionId)
+      try {
+        await persistSnapshot(sessionId, entry)
+      } catch (error) {
+        const message = String(error && error.message || error)
+        ctx.logger?.warn?.(`canvas-state write failed: ${message}`)
+        json(res, 500, { ok: false, reason: 'not-saved', message })
+        return
+      }
       json(res, 200, { ok: true })
     },
   }), 'mixbox-palette: snapshot push route')
@@ -1170,6 +1249,37 @@ export function apply(ctx) {
   }), 'mixbox-palette: canvas ask route')
 
   /**
+   * Layer pictures. POST stores PNG bytes and answers their name; GET reads one back.
+   * A name is the hash of the bytes, so a picture under a name never changes.
+   */
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: LAYER_PATH,
+    handler: async (req, res) => {
+      if (req.method === 'POST') {
+        let hash
+        try {
+          hash = await layerStore.put(await readBody(req, LAYER_BODY_BYTES), 'image/png')
+        } catch (error) {
+          const bad = error?.code === 'bad-picture'
+          if (!bad) ctx.logger?.warn?.(`canvas-state: layer upload failed: ${String(error && error.message || error)}`)
+          json(res, bad ? 400 : 500, { ok: false, reason: bad ? 'bad-picture' : 'not-saved', message: String(error && error.message || error) })
+          return
+        }
+        json(res, 200, { ok: true, hash })
+        return
+      }
+      if (req.method !== 'GET') { json(res, 405, { ok: false, reason: 'method' }); return }
+      const hash = new URL(req.url ?? LAYER_PATH, 'http://127.0.0.1').searchParams.get('hash') ?? ''
+      if (!isLayerHash(hash)) { json(res, 400, { ok: false, reason: 'bad-layer-hash' }); return }
+      let bytes
+      try { bytes = await layerStore.read(hash) } catch { json(res, 404, { ok: false, reason: 'missing-layer' }); return }
+      res.writeHead(200, { 'content-type': pictureType(bytes) || 'application/octet-stream', 'content-length': bytes.length, 'cache-control': 'private, max-age=31536000, immutable' })
+      res.end(bytes)
+    },
+  }), 'mixbox-palette: layer picture route')
+
+  /**
    * Hand the panel the last snapshot this host knows, so a fresh origin (a new port
    * after a restart) can seed its canvas instead of starting empty.
    */
@@ -1209,7 +1319,7 @@ export function apply(ctx) {
         cwd: process.cwd(),
         sessions: [...snapshots.keys()],
         maxFiles: MAX_STATE_FILES,
-        maxSnapshotChars: MAX_SNAPSHOT_CHARS,
+        pictureDir: PICTURE_DIR,
       })
     },
   }), 'mixbox-palette: state debug route')
@@ -2615,6 +2725,8 @@ export function apply(ctx) {
       }))
     })
   }
+
+  sweepLayers(true)
 
   ctx.on('dispose', () => {
     for (const set of listeners.values()) {

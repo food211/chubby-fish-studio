@@ -30,6 +30,7 @@
     "README.en.md",
     "index.js",
     "polygon-fill.js",
+    "layer-store.js",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",
