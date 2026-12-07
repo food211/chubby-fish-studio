@@ -88,7 +88,7 @@ import { fileURLToPath } from 'node:url'
 const MAX_STATE_FILES = 16
 const MAX_STATE_AGE_MS = 30 * 24 * 60 * 60 * 1000
 /** At most this often the layer folder is swept for pictures no session names any more. */
-const LAYER_SWEEP_INTERVAL_MS = 10 * 60 * 1000
+const LAYER_SWEEP_INTERVAL_MS = 30 * 1000
 const MAX_MEMORY_SNAPSHOTS = 24
 /** How long a glance or a zoom waits for the panel to paint one out. */
 const RENDER_TIMEOUT_MS = 6000

@@ -356,7 +356,10 @@ try {
   }
   const dryFringe = await fringe()
   const dryCore = await raster(300, 80)
-  await brush('#000000', 80, [[300, 60], [300, 100]], { tool: 'smudge', size: 40, brushType: 'watercolor' })
+  // Drag along the stroke's edge, so the fringe lies under the tip. Smudging down the
+  // middle left the fringe at the rim of the wet patch, and the tip's random dots wet it
+  // in some runs and not in others: the check measured the dice, not the bleed.
+  await brush('#000000', 80, [[262, 60], [262, 100]], { tool: 'smudge', size: 40, brushType: 'watercolor' })
   // The flow runs once per frame while the paper dries; run it here rather than wait on the clock.
   await run(() => { for (let frame = 0; frame < 40; frame++) window._painter._applyWetBleed() })
   const wetFringe = await fringe()
@@ -564,6 +567,43 @@ try {
   said = await layersTool(Array.from({ length: 16 }, () => ({ action: 'add' })))
   assert.equal((await state()).items.length, 32)
   assert(said.text.includes('the canvas holds the most layers it can (32 of 32)'), said.text)
+
+  // A page that hides saves at once instead of after the pause: closing comes next.
+  assert(await run(() => pushTestStudio()))
+  const agentDisk = join(work, 'canvas-state', 'agent-layers.json')
+  const savedAt = () => readFile(agentDisk, 'utf8').then(text => JSON.parse(text).project.savedAt)
+  const beforeHide = await savedAt()
+  assert((await brush('#d0207a', 80, [[400, 300], [500, 300]])).ok)
+  await run(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  let afterHide = beforeHide
+  // Well inside the 700 ms pause the change would otherwise wait for.
+  for (let attempt = 0; attempt < 10 && afterHide === beforeHide; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 40))
+    afterHide = await savedAt()
+  }
+  assert.notEqual(afterHide, beforeHide, 'hiding the page did not save it')
+  await run(() => { delete document.visibilityState })
+  // Closing waits for the save: with a change not yet on the host the page asks, and
+  // once the save has landed it closes without asking.
+  const closing = () => run(() => {
+    const event = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(event)
+    return event.defaultPrevented
+  })
+  assert((await brush('#d0207a', 80, [[400, 360], [500, 360]])).ok)
+  assert.equal(await closing(), true)
+  const beforeClose = await savedAt()
+  let afterClose = beforeClose
+  for (let attempt = 0; attempt < 20 && afterClose === beforeClose; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 50))
+    afterClose = await savedAt()
+  }
+  assert.notEqual(afterClose, beforeClose, 'the close did not start a save')
+  await run(() => pushTestStudio())
+  assert.equal(await closing(), false)
 
   assert.deepEqual(errors, [])
   console.log('WebGL layer checks passed', { blue, first, edge, yellow, normal, km, onWhite, wet })

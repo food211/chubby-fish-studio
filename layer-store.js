@@ -19,7 +19,9 @@ import { join } from 'node:path'
 /** Manifest version: layers name their picture (`layer`) instead of carrying it. */
 export const MANIFEST_VERSION = 3
 const HASH = /^[0-9a-f]{64}$/
-const UNREFERENCED_GRACE_MS = 10 * 60 * 1000
+// An upload is named by the push that follows it within a second or two; a minute is
+// ample, and keeps a long painting session from piling up replaced pictures.
+const UNREFERENCED_GRACE_MS = 60 * 1000
 
 export function isLayerHash(value) {
   return typeof value === 'string' && HASH.test(value)

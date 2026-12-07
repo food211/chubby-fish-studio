@@ -31,6 +31,7 @@ window.__ModuleLoader__.load({
       "Could not save layers. The page is still open.": "图层保存失败，页面仍然打开。",
       "Could not save the painting to the host. It is only in this page; retrying.": "画作没能保存到宿主，目前只在这个页面里，正在重试。",
       "The painting is saved again.": "画作已重新保存。",
+      "Still saving the painting. Close again in a moment.": "画作还在保存，稍等一下再关闭。",
       "The saved painting could not be loaded, so saving is paused. Change the painting to save over it.": "保存的画作没能载入，已暂停保存。改动画布后才会覆盖保存。",
       "Reload the panel": "重载面板",
       "Reload the whole page": "重载整个界面",
@@ -12701,8 +12702,16 @@ return {
     // or trigger arriving meanwhile should send the newer state after it, not race it.
     function pushNow(controller, reason) {
       const run = () => pushOnce(controller, reason);
+      pushState.pending = (pushState.pending || 0) + 1;
+      const done = () => { pushState.pending -= 1; };
       pushState.chain = (pushState.chain || Promise.resolve()).then(run, run);
+      pushState.chain.then(done, done);
       return pushState.chain;
+    }
+
+    /** Whether the host lacks something the page shows: a change waiting, or a save under way. */
+    function unsaved() {
+      return pushState.dirty || pushState.pending > 0;
     }
 
     /** Store one layer picture on the host; answers the name it is stored under. */
@@ -12756,7 +12765,9 @@ return {
         }
         throw new Error('push: the host still lacks layer pictures after a retry');
       } catch (error) {
-        pushState.dirty = true;
+        // A painting that failed to load holds nothing of the user's yet: it waits for
+        // their first change, not for a retry, and does not hold the page open.
+        pushState.dirty = !(error && error.code === 'restore-failed');
         console.warn('[mpx] save to host failed', error);
         noteSaved(controller, false, error && error.code);
         return false;
@@ -13035,6 +13046,27 @@ return {
       controller.bodyEl.addEventListener('pointercancel', controller.onPointerUp, true);
       controller.onKeyUp = () => schedulePush(controller, 900);
       controller.bodyEl.addEventListener('keyup', controller.onKeyUp, true);
+      // A page that is hidden may be closed next: save what is waiting now, not after
+      // the pause. Switching away, minimising and closing all hide the page first.
+      const saveNow = (reason) => {
+        if (!pushState.dirty) return;
+        if (pushState.timer) { window.clearTimeout(pushState.timer); pushState.timer = 0; }
+        pushNow(controller, reason);
+      };
+      controller.onHide = () => {
+        if (window.document.visibilityState === 'hidden') saveNow('hide');
+      };
+      // Closing waits for the save, as editors do: while the host lacks the latest
+      // painting the page asks before it goes, and the save runs meanwhile.
+      controller.onBeforeUnload = (event) => {
+        if (!unsaved()) return;
+        saveNow('close');
+        panelNotice(controller.bodyEl, t('Still saving the painting. Close again in a moment.'));
+        event.preventDefault();
+        event.returnValue = '';
+      };
+      window.document.addEventListener('visibilitychange', controller.onHide);
+      window.addEventListener('beforeunload', controller.onBeforeUnload);
       // Layer edits from the panel or the API happen off the canvas, so no pointerup
       // reports them; without this the host keeps the older layer stack.
       controller.offLayers = controller.api.onLayers(() => schedulePush(controller, 700));
@@ -13054,8 +13086,12 @@ return {
       if (controller.onPointerUp) controller.bodyEl.removeEventListener('pointerup', controller.onPointerUp, true);
       if (controller.onPointerUp) controller.bodyEl.removeEventListener('pointercancel', controller.onPointerUp, true);
       if (controller.onKeyUp) controller.bodyEl.removeEventListener('keyup', controller.onKeyUp, true);
+      if (controller.onHide) window.document.removeEventListener('visibilitychange', controller.onHide);
+      if (controller.onBeforeUnload) window.removeEventListener('beforeunload', controller.onBeforeUnload);
       controller.onPointerUp = null;
       controller.onKeyUp = null;
+      controller.onHide = null;
+      controller.onBeforeUnload = null;
       if (controller.offLayers) controller.offLayers();
       controller.offLayers = null;
       if (controller.offChange) controller.offChange();
