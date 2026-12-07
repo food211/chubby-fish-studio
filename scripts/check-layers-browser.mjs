@@ -536,7 +536,7 @@ try {
   assert(await run(() => pushTestStudio()))
   const layersTool = (edits) => tools.get('canvas_layers').execute({ edits }, { agent: { session: { id: 'agent-layers' } } })
   const base = (await state()).active
-  let said = await layersTool([{ action: 'add' }, { action: 'rename', name: '人物' },
+  let said = await layersTool([{ action: 'add', name: '人物' },
     { action: 'mix', mix: 'multiply' }, { action: 'opacity', opacity: 60 }])
   let layers = await state()
   const figure = layers.active
@@ -546,6 +546,24 @@ try {
   assert(said.text.includes('read as 60%') && said.text.includes(`* ${figure} "人物"`), said.text)
   // The agent's strokes land on the layer it made active.
   assert((await brush('#1155cc', 90, [[200, 200], [300, 200]])).ok)
+  assert((await raster(250, 200))[3] > 0)
+  // A part that joins the previous stroke (an outline) shares its undo step.
+  const steps = () => run(() => studio.api.state().history)
+  const beforeShape = await steps()
+  assert((await brush('#22aa44', 90, [[200, 360], [300, 360]], { size: 20 })).ok)
+  assert((await brush('#113322', 90, [[200, 400], [300, 400]], { size: 20, joinsPrevious: true })).ok)
+  assert.equal((await steps()).step, beforeShape.step + 1)
+  await run(() => studio.api.undo())
+  assert.equal((await raster(250, 360))[3], 0)
+  assert.equal((await raster(250, 400))[3], 0)
+  assert((await raster(250, 200))[3] > 0)
+  await run(() => studio.api.redo())
+  assert((await raster(250, 400))[3] > 0)
+  // Without the stroke before it as the newest step, a joining part is a step of its own.
+  await run(() => studio.api.undo())
+  assert((await brush('#113322', 90, [[200, 440], [300, 440]], { size: 20, joinsPrevious: true })).ok)
+  assert.equal((await steps()).step, beforeShape.step + 1)
+  await run(() => studio.api.undo())
   assert((await raster(250, 200))[3] > 0)
   said = await layersTool([{ action: 'locked', on: true }, { action: 'delete' }, { action: 'visible', on: false }])
   layers = await state()

@@ -332,6 +332,9 @@ function __mpxNextFrame() {
     return new Promise(resolve => requestAnimationFrame(resolve));
 }
 
+// The undo step the agent's last stroke made, for the next part of the same shape.
+let __mpxLastAgentStep = null;
+
 async function __mpxStroke(points, options) {
     const livePainter = __mpxPainter();
     if (!livePainter) return { ok: false, reason: 'canvas-not-ready' };
@@ -425,6 +428,9 @@ async function __mpxStroke(points, options) {
     let batch = 1;
     let sinceFrame = 0;
     let releaseClip;
+    // A part of the shape the previous agent stroke began (an outline, a mirror copy)
+    // joins that stroke's undo step, as long as that step is still the newest.
+    const foldInto = opts.joinsPrevious === true ? __mpxLastAgentStep : null;
     __mpxAgentPainting = true;
     try {
         if (opts.clip) releaseClip = __mpxClipFill(livePainter.gl, opts.clip);
@@ -489,7 +495,9 @@ async function __mpxStroke(points, options) {
             }
         }
         livePainter.flush();
+        __mpxFoldInto = foldInto;
         endStroke();
+        __mpxLastAgentStep = __mpxHistoryTip(livePainter);
     } catch (error) {
         console.warn('[mpx] stroke failed', error);
         try { if (livePainter.notifyStrokeEnd) livePainter.notifyStrokeEnd(); } catch (_error) {}
@@ -501,6 +509,7 @@ async function __mpxStroke(points, options) {
         try { livePainter._mpxDripMode = previousDripMode; livePainter._mpxDripAmount = previousDripAmount; } catch (_e) {}
         return { ok: false, reason: 'stroke-failed', message: String(error && error.message || error) };
     } finally {
+        __mpxFoldInto = null;
         __mpxAgentPainting = false;
         if (releaseClip) releaseClip();
     }

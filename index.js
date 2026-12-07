@@ -652,8 +652,15 @@ export function apply(ctx) {
       wetness: view.wetness,
       fg: colours.foreground,
       history: view.history,
-      layers: view.layers,
+      layers: briefLayers(view.layers),
     })
+  }
+
+  /** The layers as a look needs them: the fixed limit and mode list stay in canvas_state. */
+  function briefLayers(layers) {
+    if (!layers || typeof layers !== 'object') return layers
+    const { limit: _limit, modes: _modes, revision: _revision, ...rest } = layers
+    return rest
   }
 
   /**
@@ -2022,7 +2029,7 @@ export function apply(ctx) {
                 },
                 ellipse: {
                   type: 'array',
-                  description: 'Fill an ellipse instead of sweeping: [cx, cy, rx, ry] in the units of points. One smooth spiral, so the rim has no scallops; size sets the pitch. Add ring: true, or from/to, to outline instead.',
+                  description: 'Fill an ellipse instead of sweeping: [cx, cy, rx, ry] in the units of points. A brush wider than the ellipse shrinks to fit. Add ring: true, or from/to, to draw only the line instead.',
                 },
                 ring: { type: 'boolean', description: 'With ellipse: outline it instead of filling; size is then the line width.' },
                 from: { type: 'number', description: 'With ellipse: start angle in degrees (0 = right, clockwise); with to it makes an arc.' },
@@ -2031,7 +2038,7 @@ export function apply(ctx) {
                 outline: {
                   type: 'object', additionalProperties: false, required: ['color', 'size'],
                   properties: { color: {type:'string', pattern:'^#[0-9a-fA-F]{6}$'}, size: {type:'number', minimum:1, maximum:600} },
-                  description: 'With polygon or fill:true: add a round-pen outline on the exact same contour, including jitter. Size in canvas pixels.',
+                  description: 'With a filled shape (polygon, fill:true, filled ellipse): a round-pen outline on its exact contour, in the same undo step. Size in canvas pixels.',
                 },
                 polygon: {
                   type: 'array',
@@ -2423,7 +2430,12 @@ export function apply(ctx) {
               const end = Number.isFinite(to) ? to : start + 360
               return { raw: ellipsePath(center, radii, start, end), curved: true, asRatio: false }
             }
-            const brushSize = Number(stroke?.size) || 40
+            // A brush wider than the ellipse would lay one dab bigger than the shape, so the
+            // brush shrinks to fit. Not a clip: a soft or wet ellipse keeps its soft rim.
+            const type = stroke?.brushType ?? metaObject.brush?.type
+            const spread = ['watercolor', 'dry', 'splatter'].includes(type) ? 1 : 0.5
+            const asked = Number(stroke?.size) || Number(metaObject.brush?.size) || 40
+            const brushSize = Math.max(1, Math.min(asked, Math.min(radii[0], radii[1]) / spread))
             let spiral = ellipseSpiral(center, radii, brushSize)
             // `seam` shifts the spiral's starting angle so that its last point — the one cap
             // that can show as a lump on the rim — lands at the angle you choose instead of
@@ -2435,7 +2447,7 @@ export function apply(ctx) {
               const endAngle = 0.22 * (spiral.length - 2)
               spiral = ellipseSpiral(center, radii, brushSize, (seam * Math.PI) / 180 - endAngle)
             }
-            return { raw: spiral, curved: true, asRatio: false }
+            return { raw: spiral, curved: true, asRatio: false, size: brushSize, contour: ellipsePath(center, radii, 0, 360).slice(0, -1) }
           }
           const parsed = Array.isArray(stroke?.points)
             ? { points: stroke.points, curved: false }
@@ -2468,7 +2480,9 @@ export function apply(ctx) {
         // Convert a single closed outline to pixel coordinates before sampling Béziers.
         // Straight segments and the joins between curves keep their authored corners.
         function filledPath(stroke) {
-          if (stroke?.outline !== undefined && (!(stroke.fill || Array.isArray(stroke.polygon)) ||
+          const filledEllipse = Array.isArray(stroke?.ellipse) && stroke.ring !== true &&
+            !Number.isFinite(Number(stroke.from)) && !Number.isFinite(Number(stroke.to))
+          if (stroke?.outline !== undefined && (!(stroke.fill || Array.isArray(stroke.polygon) || filledEllipse) ||
               !/^#[0-9a-f]{6}$/i.test(stroke.outline?.color) || !Number.isFinite(stroke.outline?.size) ||
               stroke.outline.size < 1 || stroke.outline.size > 600)) {
             throw Error('Use outline with a filled shape, a #RRGGBB color and size 1–600.')
@@ -2520,9 +2534,10 @@ export function apply(ctx) {
             const outline = jitter ? wobble([...polygon, polygon[0]], jitter, false) : polygon
             const fill = polygonFill(outline, Number(stroke.size) || Number(metaObject.brush?.size) || 40)
             stroke.size = fill.size
-            return { points: fill.points, clip: outline }
+            return { points: fill.points, clip: outline, contour: outline }
           }
-          const { raw, curved, asRatio } = readStroke(stroke)
+          const { raw, curved, asRatio, size, contour } = readStroke(stroke)
+          if (size !== undefined) stroke.size = size
           let points = raw.map((point) => {
             const x = Number(point?.[0])
             const y = Number(point?.[1])
@@ -2543,7 +2558,7 @@ export function apply(ctx) {
           if (wantsSmoothing) points = smoothPoints(points, curved ? 1 : 2)
           const taper = ['in', 'out', 'both'].includes(stroke?.taper) ? stroke.taper : undefined
           if (taper) points = applyTaper(points, taper)
-          return { points: wobble(points, jitter, !stroke.ellipse || Number.isFinite(stroke.from) || Number.isFinite(stroke.to)) }
+          return { points: wobble(points, jitter, !stroke.ellipse || Number.isFinite(stroke.from) || Number.isFinite(stroke.to)), contour }
         }
         const BRUSH_TYPES = ['watercolor', 'dry', 'splatter', 'circle', 'soft', 'flat']
         const PRESSURE_CURVES = ['linear', 'soft', 'firm', 'ink']
@@ -2566,7 +2581,7 @@ export function apply(ctx) {
         const ops = strokes.flatMap((input) => {
           const stroke = { ...input }
           const mirrored = stroke?.mirror === 'x' || stroke?.mirror === 'y' || stroke?.mirror === true
-          const { points, clip } = planFor(stroke)
+          const { points, clip, contour } = planFor(stroke)
           if (!points.length) return []
           const taper = ['in', 'out', 'both'].includes(stroke?.taper) ? stroke.taper : undefined
           const fillOp = {
@@ -2585,14 +2600,17 @@ export function apply(ctx) {
             dripAmount: boundedNumber(stroke?.dripAmount, 0, 2, 'dripAmount'),
           }
           const ops = [fillOp]
-          if (clip && stroke.outline) {
-            ops.push({ type:'stroke', points:[...clip, clip[0]], color:stroke.outline.color,
+          if (contour && stroke.outline) {
+            ops.push({ type:'stroke', points:[...contour, contour[0]], color:stroke.outline.color,
               size:stroke.outline.size, brushType:'circle', strength:100, wetness:0, drip:'off' })
           }
-          if (!mirrored) return ops
           const reflect = path => path.map(([x,y,...pressure]) => stroke.mirror === 'y'
             ? [x,canvasHeight-y,...pressure] : [canvasWidth-x,y,...pressure])
-          return ops.concat(ops.map(op => ({ ...op, points:reflect(op.points), clip:op.clip && reflect(op.clip) })))
+          const parts = mirrored
+            ? ops.concat(ops.map(op => ({ ...op, points:reflect(op.points), clip:op.clip && reflect(op.clip) })))
+            : ops
+          // One stroke as written is one undo step: its outline and mirror copy join the first part.
+          return parts.map((op, index) => (index ? { ...op, joinsPrevious: true } : op))
         })
         if (ops.length > 400) {
           return { text: `That expands to ${ops.length} strokes, which is more than this tool will send in one call. Split it into smaller shapes or fewer polygon vertices.` }
@@ -2605,8 +2623,9 @@ export function apply(ctx) {
         if (acked) lastSeen.set(sessionId, stampOf(snapshots.get(sessionId)))
         else lastSeen.delete(sessionId)
         if (acked) ownDrawAt.set(sessionId, Date.now())
-        const smudges = ops.filter((op) => op.tool === 'smudge').length
-        const painted = ops.length - smudges
+        const shapes = ops.filter((op) => !op.joinsPrevious)
+        const smudges = shapes.filter((op) => op.tool === 'smudge').length
+        const painted = shapes.length - smudges
         const parts = []
         if (painted) parts.push(`${painted} brush stroke(s)`)
         if (smudges) parts.push(`${smudges} smudge stroke(s)`)
@@ -2641,7 +2660,7 @@ export function apply(ctx) {
               properties: {
                 action: { type: 'string', enum: LAYER_ACTIONS, description: 'delete needs no permission and can be undone; check the result.' },
                 layer: { type: 'integer', description: 'Layer id; default active. add goes above the active layer.' },
-                name: { type: 'string', description: 'rename, up to 64 chars.' },
+                name: { type: 'string', description: 'rename, or the new layer\'s name for add/duplicate; up to 64 chars.' },
                 opacity: { type: 'number', description: '0-1.' },
                 mix: { type: 'string', description: 'One of canvas_state layers.modes. push mixes into the pigment below; the rest are blend modes.' },
                 to: { type: 'string', description: 'move: up, down, top, bottom, or a position (0 = bottom).' },
@@ -2675,6 +2694,9 @@ export function apply(ctx) {
           if (action === 'rename') {
             if (typeof edit.name !== 'string' || !edit.name.trim()) return { text: `${at}: pass the new name.` }
             op.value = edit.name
+          } else if (action === 'add' || action === 'duplicate') {
+            if (edit.name !== undefined && (typeof edit.name !== 'string' || !edit.name.trim())) return { text: `${at}: name, if given, is the new layer's name.` }
+            if (edit.name !== undefined) op.value = edit.name
           } else if (action === 'opacity') {
             let opacity = Number(edit.opacity)
             if (!Number.isFinite(opacity)) return { text: `${at}: pass opacity, 0-1.` }

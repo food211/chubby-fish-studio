@@ -361,10 +361,24 @@ function __mpxLayerFrame(paint, state, reference) {
     };
 }
 
+// A step the next saved step replaces instead of following, so one agent shape (its
+// fill, its outline, its mirror copy) is one undo step. Only the very step it names is
+// replaced: if the user painted or undid in between, the tip is another step and the
+// new one is pushed as usual.
+let __mpxFoldInto = null;
+
+function __mpxHistoryTip(paint) {
+    const state = __mpxLayerState(paint);
+    return state.frames[state.step] ?? null;
+}
+
 function __mpxSaveLayerFrame(paint, capture) {
     const state = __mpxLayerState(paint);
     if (capture) __mpxCaptureLayer(paint);
-    state.frames.splice(state.step + 1);
+    const fold = __mpxFoldInto;
+    __mpxFoldInto = null;
+    const folding = fold !== null && state.step > 0 && state.step === state.frames.length - 1 && state.frames[state.step] === fold;
+    state.frames.splice(folding ? state.step : state.step + 1);
     state.frames.push(__mpxLayerFrame(paint, state, state.frames[state.frames.length - 1]));
     // The newest step is the picture on screen; what older steps hold beyond it is
     // what the history costs.
@@ -407,8 +421,9 @@ function __mpxLoadActiveLayer(paint) {
 
 // Why a layer edit cannot be made now, or undefined when it can. The panel and the
 // agent both go through this one rule set. `id` is ignored by add (it goes above the
-// active layer); `move` takes the target position (0 = bottom); `visible` and
-// `locked` toggle without a value, or set it to a boolean.
+// active layer); `add` and `duplicate` take an optional name; `move` takes the
+// target position (0 = bottom); `visible` and `locked` toggle without a value, or set
+// it to a boolean.
 function __mpxLayerEditProblem(action, id, value) {
     const paint = __mpxPainter();
     if (!paint || isDrawing || __mpxAgentPainting || __mpxResizeBusy || __mpxRestoringLayers) return 'busy';
@@ -419,7 +434,9 @@ function __mpxLayerEditProblem(action, id, value) {
     if (!layer && action !== 'add') return 'no-layer';
     switch (action) {
         case 'select': return state.active === id ? 'unchanged' : undefined;
-        case 'add': case 'duplicate': return state.layers.length >= __mpxLayerLimit ? 'limit' : undefined;
+        case 'add': case 'duplicate':
+            if (state.layers.length >= __mpxLayerLimit) return 'limit';
+            return value !== undefined && (typeof value !== 'string' || !value.trim()) ? 'bad-name' : undefined;
         case 'delete': return state.layers.length === 1 ? 'last-layer' : layer.locked ? 'locked' : undefined;
         case 'move':
             if (!Number.isInteger(value) || value < 0 || value >= state.layers.length) return 'bad-position';
@@ -453,13 +470,14 @@ function __mpxEditLayers(action, id, value) {
         case 'select': state.active = id; break;
         case 'add': {
             const added = __mpxBlankLayer();
+            if (value !== undefined) added.name = value.trim().slice(0, 64);
             state.layers.splice(activeIndex + 1, 0, added);
             state.active = added.id;
             break;
         }
         case 'duplicate': {
             const added = { ...layer, id: ++__mpxLayerSequence, locked: false,
-                name: (layer.name + (I18N.getLang() === 'zh' ? ' 副本' : ' copy')).slice(0, 64) };
+                name: (value !== undefined ? value.trim() : layer.name + (I18N.getLang() === 'zh' ? ' 副本' : ' copy')).slice(0, 64) };
             state.layers.splice(index + 1, 0, added);
             state.active = added.id;
             break;

@@ -122,6 +122,24 @@ export async function run() {
   const pressures = pressure.ops.flatMap((entry) => entry.points).filter((point) => point.length > 2).map((point) => point[2])
   g.check(pressures.every((value) => value >= 0 && value <= 1), 'pressure clamps into 0-1', pressures.join('/'))
 
+  // A brush wider than a small ellipse shrinks to fit instead of laying a dab bigger
+  // than the shape; a wet brush spreads twice as far, so it shrinks twice as much.
+  const dot = await draw({ strokes: [{ ellipse: [300, 300, 6, 8], unit: 'pixels', brushType: 'circle', size: 44 }] })
+  g.check(dot.ops.length === 1 && dot.ops[0].size === 12, 'a round brush shrinks to fit a small ellipse', String(dot.ops[0]?.size))
+  const wetDot = await draw({ strokes: [{ ellipse: [300, 300, 6, 8], unit: 'pixels', brushType: 'watercolor', size: 44 }] })
+  g.check(wetDot.ops[0]?.size === 6, 'a wet brush shrinks to half that', String(wetDot.ops[0]?.size))
+  const glow = await draw({ strokes: [{ ellipse: [300, 300, 160, 90], unit: 'pixels', brushType: 'soft', size: 40 }] })
+  g.check(glow.ops[0]?.size === 40, 'a brush that fits keeps its size', String(glow.ops[0]?.size))
+
+  // One stroke as written is one undo step: the outline and the mirror copy join it.
+  const outlined = await draw({ strokes: [{ ellipse: [300, 300, 30, 20], unit: 'pixels', brushType: 'circle', size: 8, outline: { color: '#1a2350', size: 3 }, mirror: 'x' }] })
+  const joins = outlined.ops.map((entry) => Boolean(entry.joinsPrevious))
+  g.check(JSON.stringify(joins) === '[false,true,true,true]', 'outline and mirror join the first part', JSON.stringify(joins))
+  const rim = outlined.ops[1]?.points ?? []
+  g.check(rim.length > 16 && rim.every(([x, y]) => Math.abs(((x - 300) / 30) ** 2 + ((y - 300) / 20) ** 2 - 1) < 1e-6),
+    'a filled ellipse takes an outline on its own contour', `${rim.length} points`)
+  g.check(/Applied 1 brush stroke\(s\)/.test(outlined.text), 'the reply counts the stroke once', outlined.text)
+
   streamRes.emit('close')
   return g.results
 }

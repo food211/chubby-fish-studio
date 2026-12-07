@@ -21,8 +21,7 @@
 
 ```json
 { "edits": [
-  { "action": "add" },
-  { "action": "rename", "name": "人物" },
+  { "action": "add", "name": "人物" },
   { "action": "mix", "mix": "multiply" }
 ] }
 ```
@@ -30,8 +29,8 @@
 | action | 参数 | 说明 |
 |---|---|---|
 | `select` | `layer` | 切换当前层 |
-| `add` | — | 在当前层上方新建空白层 |
-| `duplicate` | `layer` | 复制一层，放在它上方 |
+| `add` | `name`（可选） | 在当前层上方新建空白层 |
+| `duplicate` | `layer`, `name`（可选） | 复制一层，放在它上方 |
 | `delete` | `layer` | 删除；锁定的层和最后一层删不掉 |
 | `move` | `layer`, `to` | `up` / `down` / `top` / `bottom`，或位置数字（0 是最底层） |
 | `rename` | `layer`, `name` | 最多 64 字 |
