@@ -33,6 +33,7 @@
     "outline-path.js",
     "layer-store.js",
     "stroke-script.js",
+    "stroke-shapes.js",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",

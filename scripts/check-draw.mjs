@@ -196,6 +196,35 @@ export async function run() {
   const escape = await script('print(typeof require, typeof process, typeof fetch)')
   g.check(/undefined undefined undefined/.test(escape.text), 'a script has no host globals', escape.text)
 
+  // The script helpers are the same geometry canvas_draw's shape fields use.
+  const run = (code) => call('canvas_script', { code })
+  const same = (a, b) => JSON.stringify(a.ops.map((op) => [op.points, op.clip, op.size, op.usePressure, op.pressureCurve]))
+    === JSON.stringify(b.ops.map((op) => [op.points, op.clip, op.size, op.usePressure, op.pressureCurve]))
+  const tri = [[100, 100], [300, 120], [180, 320]]
+  g.check(same(await draw({ strokes: [{ polygon: tri, unit: 'pixels', color: '#aa3311', outline: { color: '#111111', size: 3 } }] }),
+    await run(`fill(${JSON.stringify(tri)}, { color: '#aa3311', outline: { color: '#111111', size: 3 } })`)),
+  'fill(polygon) paints what a polygon stroke paints, outline included')
+  const leaf = '100,150 q 130,70 200,120 c 185,145 145,185 100,150'
+  g.check(same(await draw({ strokes: [{ path: leaf, fill: true, unit: 'pixels' }] }), await run(`fill('${leaf}')`)),
+    'fill(path string) paints what a filled path paints')
+  g.check(same(await draw({ strokes: [{ ellipse: [300, 200, 80, 50], unit: 'pixels', brushType: 'soft' }] }),
+    await run("fillEllipse(300, 200, 80, 50, { brushType: 'soft' })")), 'fillEllipse paints what a filled ellipse paints')
+  const bend = [[100, 400], [200, 300], [300, 420], [400, 330]]
+  g.check(same(await draw({ strokes: [{ points: bend, unit: 'pixels', taper: 'out' }] }),
+    await run(`stroke(taper(smooth(${JSON.stringify(bend)}), 'out'), { usePressure: true, pressureCurve: 'soft' })`)),
+  'smooth and taper give the default rounding and the taper field')
+  g.check(same(await draw({ strokes: [{ ellipse: [300, 200, 80, 50], ring: true, unit: 'pixels', size: 4 }] }),
+    await run('stroke(arc(300, 200, 80, 50), { size: 4 })')), 'arc walks the ring an ellipse stroke walks')
+  const pair2 = await run(`const p = path('100,100 q 200,40 300,100')\nstroke(p)\nstroke(mirror(p, 'y'))\nprint(p.length)`)
+  g.check(pair2.ops.length === 2 && pair2.ops[1].points.every(([x, y], i) => x === pair2.ops[0].points[i][0] && y === 572 - pair2.ops[0].points[i][1])
+    && pair2.ops[0].points.length > 3, 'path samples a curve and mirror reflects it', pair2.text)
+  const wob = await run('stroke(wobble([[100, 100], [400, 100]], 2))')
+  g.check(wob.ops[0].points.length > 2 && wob.ops[0].points.every(([, y]) => Math.abs(y - 100) <= 2.01), 'wobble stays within its amount')
+  const badHelper = await script("const a = 1\nfill([[1, 1], [2, 2]])")
+  g.check(/line 2/.test(badHelper.text) && /three vertices/.test(badHelper.text), 'a bad helper call names its line', badHelper.text)
+  const sized = await script("fillEllipse(100, 100, 30, 30, { size: 5 })")
+  g.check(/unknown size/.test(sized.text), 'a fill refuses a size it would ignore', sized.text)
+
   streamRes.emit('close')
   return g.results
 }

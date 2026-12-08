@@ -2,7 +2,8 @@
  * Runs a painting script and returns the strokes it asked for.
  *
  * The script is plain synchronous JavaScript. It sees the canvas size, the current
- * brush settings and one way to paint: `stroke(points, options)`. Nothing is painted
+ * brush settings, `stroke(points, options)`, and a few helpers that shape a path or
+ * fill a closed shape (the same geometry canvas_draw uses). Nothing is painted
  * here; the caller sends the collected strokes down the same road as any other stroke,
  * so the look-first guard, the undo step, the selection and the recording all apply.
  *
@@ -11,6 +12,8 @@
  * runaway loop from hanging the studio.
  */
 import { Script, createContext } from 'node:vm'
+import { parsePath } from './outline-path.js'
+import { applyTaper, ellipsePath, smoothPoints, wobble } from './stroke-shapes.js'
 
 /**
  * The most strokes one script may ask for. Every stroke is real pigment mixed on the
@@ -92,6 +95,99 @@ export function runStrokeScript(code, env) {
     strokes.push({ ...picked, points: path })
   }
 
+  /** A path argument of a helper, checked where the script called it. */
+  const pathOf = (points, name) => {
+    const ok = Array.isArray(points) && points.every((point) => Array.isArray(point) && point.length >= 2
+      && point.length <= 3 && point.every((value) => typeof value === 'number' && Number.isFinite(value)))
+    if (!ok) throw new TypeError(`${name}: points must be an array of [x, y] or [x, y, pressure] of finite numbers`)
+    return points
+  }
+  const numbers = (values, name) => {
+    if (!values.every((value) => typeof value === 'number' && Number.isFinite(value))) {
+      throw new TypeError(`${name}: expected finite numbers`)
+    }
+  }
+  /** Stroke options of a fill: the brush follows the shape, so a size would be ignored. */
+  const fillOptions = (options, name) => {
+    if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError(`${name}: options must be an object`)
+    }
+    const { outline, ...rest } = options
+    const allowed = STROKE_OPTIONS.filter((key) => key !== 'size' && key !== 'tool')
+    const unknown = Object.keys(rest).filter((key) => !allowed.includes(key))
+    if (unknown.length) {
+      throw new TypeError(`${name} options: unknown ${unknown.join(', ')}; a fill takes ${allowed.join(', ')} and outline (its brush is sized to the shape)`)
+    }
+    if (outline !== undefined && !(outline && /^#[0-9a-f]{6}$/i.test(outline.color)
+      && typeof outline.size === 'number' && outline.size >= 1 && outline.size <= 600)) {
+      throw new TypeError(`${name}: outline must be { color: '#RRGGBB', size: 1-600 }`)
+    }
+    const picked = {}
+    for (const key of allowed) if (rest[key] !== undefined) picked[key] = rest[key]
+    if (outline) picked.outline = { color: outline.color, size: outline.size }
+    return picked
+  }
+  /** Record one filled shape; canvas_draw winds the brush through it and clips to its edge. */
+  const pushFill = (shape, pointCost, options, name) => {
+    const picked = fillOptions(options, name)
+    if (strokes.length >= SCRIPT_STROKE_LIMIT) {
+      throw new RangeError(`more than ${SCRIPT_STROKE_LIMIT} strokes in one script; paint this part, look, then run the next part`)
+    }
+    pointCount += pointCost
+    if (pointCount > SCRIPT_POINT_LIMIT) {
+      throw new RangeError(`more than ${SCRIPT_POINT_LIMIT} points in one script; use fewer points per stroke or split the script`)
+    }
+    strokes.push({ ...picked, ...shape })
+  }
+
+  const helpers = {
+    /** Round a polyline into a curve; the ends stay where they are. */
+    smooth(points, rounds = 2) {
+      if (!Number.isInteger(rounds) || rounds < 1 || rounds > 4) throw new TypeError('smooth(points, rounds): rounds must be 1-4')
+      return smoothPoints(pathOf(points, 'smooth'), rounds)
+    },
+    /** Add a pressure ramp, 1 down to 0.3, at the start, the end or both. */
+    taper(points, mode = 'out') {
+      if (!['in', 'out', 'both'].includes(mode)) throw new TypeError("taper(points, mode): mode must be 'in', 'out' or 'both'")
+      return applyTaper(pathOf(points, 'taper'), mode)
+    },
+    /** The outline of an ellipse, or the arc between two angles (degrees, 0 = right, clockwise). */
+    arc(cx, cy, rx, ry, from = 0, to = from + 360) {
+      numbers([cx, cy, rx, ry, from, to], 'arc(cx, cy, rx, ry, from, to)')
+      return ellipsePath([cx, cy], [Math.abs(rx), Math.abs(ry)], from, to)
+    },
+    /** Points of a path string with q and c Bézier curves, sampled to about a pixel. */
+    path(text) {
+      if (typeof text !== 'string') throw new TypeError('path(text): expected a string like "100,150 q 130,70 200,120"')
+      const { points } = parsePath(text, true)
+      if (!points.length) throw new TypeError('path(text): no points could be read from the string')
+      return points
+    },
+    /** A smooth hand wobble of up to amount pixels; different every run. */
+    wobble(points, amount, anchorEnds = true) {
+      if (typeof amount !== 'number' || !(amount >= 0 && amount <= 20)) throw new TypeError('wobble(points, amount): amount must be 0-20 pixels')
+      return wobble(pathOf(points, 'wobble'), amount, Boolean(anchorEnds))
+    },
+    /** The reflection of a path about the canvas centre line. */
+    mirror(points, axis = 'x') {
+      if (axis !== 'x' && axis !== 'y') throw new TypeError("mirror(points, axis): axis must be 'x' or 'y'")
+      return pathOf(points, 'mirror').map(([x, y, ...pressure]) => (axis === 'y'
+        ? [x, env.canvas.height - y, ...pressure] : [env.canvas.width - x, y, ...pressure]))
+    },
+    /** Fill a closed shape: polygon vertices, or a path string that may carry curves. */
+    fill(shape, options = {}) {
+      if (typeof shape === 'string') return pushFill({ path: shape, fill: true }, parsePath(shape, true).points.length, options, 'fill')
+      const polygon = pathOf(shape, 'fill').map(([x, y]) => [x, y])
+      if (polygon.length < 3) throw new TypeError('fill(shape, options): a polygon needs at least three vertices')
+      return pushFill({ polygon }, polygon.length, options, 'fill')
+    },
+    /** Fill an ellipse. */
+    fillEllipse(cx, cy, rx, ry, options = {}) {
+      numbers([cx, cy, rx, ry], 'fillEllipse(cx, cy, rx, ry, options)')
+      return pushFill({ ellipse: [cx, cy, Math.abs(rx), Math.abs(ry)] }, 4, options, 'fillEllipse')
+    },
+  }
+
   const print = (...values) => {
     if (printed.length >= PRINT_LIMIT) return
     const line = values.map((value) => (typeof value === 'string' ? value : JSON.stringify(value))).join(' ')
@@ -103,6 +199,7 @@ export function runStrokeScript(code, env) {
     brush: Object.freeze({ ...env.brush }),
     stroke,
     print,
+    ...helpers,
   })
   try {
     new Script(code, { filename: SCRIPT_NAME }).runInContext(context, { timeout: SCRIPT_TIME_LIMIT_MS })

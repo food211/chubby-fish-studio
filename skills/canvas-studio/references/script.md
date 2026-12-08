@@ -18,6 +18,8 @@
 | `brush` | `{ type, size, strength, wetness, color }`，面板当前的设置 |
 | `stroke(points, options)` | 画一笔 |
 | `print(...)` | 把数值带回来，调试用 |
+| 路径函数 | `smooth`、`taper`、`arc`、`path`、`wobble`、`mirror`：算出点，交给 `stroke` |
+| 填色函数 | `fill`、`fillEllipse`：直接画一块填满的形状 |
 
 标准 JavaScript 都能用（`Math`、循环、函数、数组）。脚本是同步的，不能读画布，也没有文件、网络之类的东西。
 
@@ -26,7 +28,31 @@
 - `points`：`[[x, y], …]` 或 `[[x, y, 笔压], …]`，**画布像素**，笔压 0~1。
 - **路径原样照画，不会自动圆滑**。要曲线就自己多取几个点；要笔压起作用，带上 `usePressure: true`。
 - `options` 可以带：`color`、`size`、`strength`、`wetness`、`spacing`、`brushType`、`tool`、`usePressure`、`pressureCurve`、`drip`、`dripAmount`，含义和范围同 `parameters.md`。不写的沿用面板当前设置。
-- `canvas_draw` 里的形状写法（椭圆、多边形填充、镜像、收笔、抖动）这里都没有，路径完全由你算。
+
+### 路径函数
+
+都是"点进、点出"，不下笔，可以套着用：`stroke(taper(smooth(pts)), { usePressure: true })`。和 `canvas_draw` 里同名的写法是同一套算法，画出来一样。
+
+| 函数 | 作用 |
+|---|---|
+| `smooth(points, rounds = 2)` | 把折线磨圆成曲线，两端不动。三四个点就能出一条顺的弧 |
+| `taper(points, 'in' \| 'out' \| 'both')` | 给起笔、收笔或两头加笔压渐变（1 降到 0.3）。下笔时带 `usePressure: true`，想和 `canvas_draw` 的收笔一样再加 `pressureCurve: 'soft'` |
+| `arc(cx, cy, rx, ry, from, to)` | 椭圆的轮廓线；给了角度就是一段弧（度，0 朝右，顺时针）。不给角度是整圈 |
+| `path('x,y q x,y x,y c …')` | 把带 `q` / `c` 贝塞尔曲线的路径字符串取成点，写法同 `canvas_draw` 的 `path` |
+| `wobble(points, amount)` | 手抖：整条线平滑地偏移最多 `amount` 像素（0~20），两端默认不动。每次跑结果不同 |
+| `mirror(points, 'x' \| 'y')` | 关于画布中线的镜像 |
+
+### 填色函数
+
+调用就画，各算一笔。笔刷大小跟着形状走，所以 `options` 里**不能带 `size`**，其余同 `stroke`；另外可以带 `outline: { color, size }`，沿形状边缘描一圈线。
+
+| 函数 | 作用 |
+|---|---|
+| `fill(vertices, options)` | 填一个多边形，`[[x, y], …]` 至少三个顶点 |
+| `fill('x,y q … c …', options)` | 填一条带曲线的闭合轮廓，写法同选区和 `canvas_draw` 的 `fill: true` |
+| `fillEllipse(cx, cy, rx, ry, options)` | 填一个椭圆 |
+
+多边形和曲线轮廓的填色会被裁在轮廓之内，边缘是硬的；椭圆不裁，软笔、水彩笔的边仍然是软的。
 
 ## 上限
 
@@ -53,6 +79,18 @@ for (let i = 0; i < 45; i++) {
   for (let t = 0; t <= 1; t += 0.2) pts.push([x + lean * tall * t * t, y - tall * t, 1 - t * 0.85])
   stroke(pts, { brushType: 'circle', color: greens[i % greens.length], size: 1.5 + depth * 3,
     strength: 90, wetness: 0, usePressure: true })
+}
+```
+
+一排树，每棵是一个梯形树干加三团树冠，远小近大：
+
+```js
+for (let i = 0; i < 6; i++) {
+  const x = 70 + i * 105, s = 0.6 + i * 0.12, base = canvas.height * 0.8
+  fill([[x - 6 * s, base], [x + 6 * s, base], [x + 3 * s, base - 70 * s], [x - 3 * s, base - 70 * s]],
+    { color: '#5a3a22', brushType: 'circle', strength: 100, wetness: 0 })
+  for (const [dx, dy, r] of [[-16, -78, 22], [16, -80, 22], [0, -104, 26]])
+    fillEllipse(x + dx * s, base + dy * s, r * s, r * s * 0.9, { color: '#2f7a3a', brushType: 'soft', strength: 90, wetness: 0 })
 }
 ```
 
