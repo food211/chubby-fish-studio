@@ -120,7 +120,7 @@ const __mpxEraserButton = (() => {
     button.id = 'mpxEraserBtn';
     button.className = 'tool-btn';
     button.type = 'button';
-    button.title = I18N.getLang() === 'zh' ? '橡皮：擦掉当前图层' : 'Eraser: rub out the active layer';
+    button.title = I18N.getLang() === 'zh' ? '橡皮擦' : 'Eraser';
     // Bootstrap Icons "eraser-fill" (MIT, see docs/CREDITS.md)
     button.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 16 16" fill="white"><path d="M8.086 2.207a2 2 0 0 1 2.828 0l3.879 3.879a2 2 0 0 1 0 2.828l-5.5 5.5A2 2 0 0 1 7.879 15H5.12a2 2 0 0 1-1.414-.586l-2.5-2.5a2 2 0 0 1 0-2.828zm.66 11.34L3.453 8.254 1.914 9.793a1 1 0 0 0 0 1.414l2.5 2.5a1 1 0 0 0 .707.293H7.88a1 1 0 0 0 .707-.293z"/></svg>';
     smudge.after(button);
@@ -133,13 +133,39 @@ const __mpxEraserButton = (() => {
     return button;
 })();
 
+// The eraser's own cursor: a ring exactly as wide as what a dab rubs out. The app's brush
+// cursor shows the brush's mark, which is neither the eraser's shape nor its size.
+const __mpxEraserRing = (() => {
+    const brushCursor = document.getElementById('brushCursor');
+    if (!brushCursor) throw new Error('Eraser: the canvas cursor is missing');
+    const ring = document.createElement('div');
+    ring.setAttribute('aria-hidden', 'true');
+    ring.style.cssText = 'position:absolute;top:0;left:0;pointer-events:none;display:none;will-change:transform;'
+        + 'box-sizing:border-box;border-radius:50%;border:1px solid #fff;box-shadow:0 0 0 1px rgba(0,0,0,0.65), inset 0 0 0 1px rgba(0,0,0,0.65);';
+    brushCursor.after(ring);
+    return ring;
+})();
+
+function __mpxEraserCursor(event) {
+    const rect = mixCanvas.getBoundingClientRect();
+    const zoom = typeof getCurrentZoom === 'function' ? getCurrentZoom() : 1;
+    const wide = Math.max(3, brushSize * (rect.width / mixCanvas.width) / zoom);
+    __mpxEraserRing.style.width = __mpxEraserRing.style.height = wide + 'px';
+    __mpxEraserRing.style.transform = `translate(${(event.clientX - rect.left) / zoom - wide / 2}px, ${(event.clientY - rect.top) / zoom - wide / 2}px)`;
+    __mpxEraserRing.style.display = 'block';
+    document.getElementById('brushCursor').style.display = 'none';
+    mixCanvas.style.cursor = 'none';
+}
+
 function __mpxSetEraser(on) {
     __mpxEraserOn = Boolean(on);
     __mpxEraserButton.classList.toggle('active', __mpxEraserOn);
     if (__mpxEraserOn) {
         document.getElementById('brushBtn').classList.remove('active');
         document.getElementById('smudgeBtn').classList.remove('active');
+        document.getElementById('brushCursor').style.display = 'none';
     } else {
+        __mpxEraserRing.style.display = 'none';
         syncToolModeButtons();
     }
 }
@@ -160,15 +186,19 @@ mixCanvas.addEventListener('pointerdown', (event) => {
     const work = __mpxEraseBegin();
     if (!work) return;
     const at = __mpxEraserPoint(event);
+    __mpxEraserCursor(event);
     __mpxEraserDrag = { work, pointer: event.pointerId, last: at };
     try { mixCanvas.setPointerCapture(event.pointerId); } catch (_error) {}
     __mpxEraseApply(work, { path: [at], size: brushSize });
 }, true);
 mixCanvas.addEventListener('pointermove', (event) => {
-    const drag = __mpxEraserDrag;
-    if (!drag || event.pointerId !== drag.pointer) return;
+    if (!__mpxEraserOn && !__mpxEraserDrag) return;
+    // Hovering or dragging, the pointer is the eraser's: the app would draw its brush cursor.
     event.preventDefault();
     event.stopImmediatePropagation();
+    __mpxEraserCursor(event);
+    const drag = __mpxEraserDrag;
+    if (!drag || event.pointerId !== drag.pointer) return;
     const at = __mpxEraserPoint(event);
     __mpxEraseApply(drag.work, { path: [drag.last, at], size: brushSize });
     drag.last = at;
@@ -183,3 +213,4 @@ for (const type of ['pointerup', 'pointercancel']) {
         __mpxEraseEnd(drag.work, false);
     }, true);
 }
+mixCanvas.addEventListener('pointerleave', () => { __mpxEraserRing.style.display = 'none'; }, true);
