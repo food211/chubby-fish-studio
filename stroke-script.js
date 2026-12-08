@@ -23,6 +23,8 @@ import { applyTaper, ellipsePath, smoothPoints, wobble } from './stroke-shapes.j
 export const SCRIPT_STROKE_LIMIT = 60
 /** The most points one script may ask for, over all its strokes. */
 export const SCRIPT_POINT_LIMIT = 6000
+/** The most pictures one script may send back. */
+export const SCRIPT_VIEW_LIMIT = 4
 /** How long a script may compute before it is stopped. */
 export const SCRIPT_TIME_LIMIT_MS = 1000
 /** How much text a script may print back. */
@@ -57,11 +59,16 @@ function lineOf(error) {
  * Run a painting script.
  * @param {string} code - the script.
  * @param {{ canvas: { width: number, height: number }, brush: object }} env - what the script may read.
- * @returns {{ strokes: object[], printed: string }} the strokes in the order they were asked for.
+ * @returns {{ steps: object[], strokes: object[], printed: string }} what the script asked
+ *   for, in order: each step is `{ stroke }`, `{ layer }`, `{ addLayer }`, `{ select }` or `{ see }`.
  */
 export function runStrokeScript(code, env) {
   if (typeof code !== 'string' || !code.trim()) throw new StrokeScriptError('the script is empty')
   const strokes = []
+  // Everything the script asked for, in order: strokes, and between them the layer to
+  // paint on, the selection to paint inside and the views to send back.
+  const steps = []
+  let views = 0
   let pointCount = 0
   let printed = ''
 
@@ -93,6 +100,7 @@ export function runStrokeScript(code, env) {
     const picked = {}
     for (const key of STROKE_OPTIONS) if (options[key] !== undefined) picked[key] = options[key]
     strokes.push({ ...picked, points: path })
+    steps.push({ stroke: strokes.at(-1) })
   }
 
   /** A path argument of a helper, checked where the script called it. */
@@ -138,6 +146,7 @@ export function runStrokeScript(code, env) {
       throw new RangeError(`more than ${SCRIPT_POINT_LIMIT} points in one script; use fewer points per stroke or split the script`)
     }
     strokes.push({ ...picked, ...shape })
+    steps.push({ stroke: strokes.at(-1) })
   }
 
   const helpers = {
@@ -186,6 +195,45 @@ export function runStrokeScript(code, env) {
       numbers([cx, cy, rx, ry], 'fillEllipse(cx, cy, rx, ry, options)')
       return pushFill({ ellipse: [cx, cy, Math.abs(rx), Math.abs(ry)] }, 4, options, 'fillEllipse')
     },
+    /** Paint the strokes that follow on this layer. */
+    layer(id) {
+      if (!Number.isInteger(id)) throw new TypeError('layer(id): id is a layer id, as canvas_state lists them')
+      steps.push({ layer: id })
+    },
+    /** Add a layer above the one being painted on; the strokes that follow go on it. */
+    addLayer(name) {
+      if (name !== undefined && (typeof name !== 'string' || !name.trim() || name.length > 64)) {
+        throw new TypeError('addLayer(name): name, if given, is up to 64 characters')
+      }
+      steps.push({ addLayer: name ?? '' })
+    },
+    /** Keep the strokes that follow inside a closed shape: polygon vertices or a path string. */
+    select(shape, jitter = 1) {
+      if (typeof jitter !== 'number' || !(jitter >= 0 && jitter <= 20)) throw new TypeError('select(shape, jitter): jitter must be 0-20 pixels')
+      if (typeof shape === 'string') {
+        if (!parsePath(shape, true).points.length) throw new TypeError('select(shape): no points could be read from the path string')
+        steps.push({ select: { path: shape, jitter } })
+        return
+      }
+      const polygon = pathOf(shape, 'select').map(([x, y]) => [x, y])
+      if (polygon.length < 3) throw new TypeError('select(shape): a polygon needs at least three vertices')
+      steps.push({ select: { polygon, jitter } })
+    },
+    /** Release the selection. */
+    deselect() {
+      steps.push({ select: null })
+    },
+    /**
+     * Send back a picture of the canvas as it is at this point of the script: the whole
+     * canvas, or the rectangle between two corners enlarged.
+     */
+    see(...corners) {
+      if (corners.length !== 0 && corners.length !== 4) throw new TypeError('see() shows the whole canvas, see(x1, y1, x2, y2) one rectangle of it, in canvas pixels')
+      numbers(corners, 'see(x1, y1, x2, y2)')
+      views += 1
+      if (views > SCRIPT_VIEW_LIMIT) throw new RangeError(`more than ${SCRIPT_VIEW_LIMIT} see() calls in one script; every picture costs tokens, so keep the ones you will act on`)
+      steps.push({ see: corners.length ? corners : 'canvas' })
+    },
   }
 
   const print = (...values) => {
@@ -210,5 +258,5 @@ export function runStrokeScript(code, env) {
     const name = typeof error?.name === 'string' ? error.name : 'Error'
     throw new StrokeScriptError(`${name}: ${error?.message ?? String(error)}`, lineOf(error))
   }
-  return { strokes, printed }
+  return { steps, strokes, printed }
 }

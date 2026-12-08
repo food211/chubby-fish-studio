@@ -93,12 +93,17 @@ export async function run() {
     if (!acked) throw new Error('the tool never asked for an ack')
     const result = await pending
     const ops = []
+    // Every op as the panel got it, to check the order a script's steps go out in.
+    const sent = []
     for (const frame of frames) {
       const match = /data: (.*)\n\n/s.exec(frame)
       if (!match) continue
-      for (const op of JSON.parse(match[1]).ops) if (['stroke', 'undo', 'redo', 'layer'].includes(op.type)) ops.push(op)
+      for (const op of JSON.parse(match[1]).ops) {
+        sent.push(op)
+        if (['stroke', 'undo', 'redo', 'layer'].includes(op.type)) ops.push(op)
+      }
     }
-    return { text: result.text, image: result.image, ops }
+    return { text: result.text, image: result.image, images: result.images, ops, sent }
   }
 
   const draw = (args) => call('canvas_draw', args)
@@ -193,7 +198,7 @@ export async function run() {
   const tooMany = await script('for (let i = 0; i < 61; i++) stroke([[1, 1], [2, 2]])')
   g.check(/more than 60 strokes/.test(tooMany.text), 'the stroke limit is enforced', tooMany.text)
   const idle = await script('const unused = canvas.width')
-  g.check(/never called stroke/.test(idle.text), 'a script that paints nothing says so', idle.text)
+  g.check(/asked for nothing/.test(idle.text), 'a script that paints nothing says so', idle.text)
   const escape = await script('print(typeof require, typeof process, typeof fetch)')
   g.check(/undefined undefined undefined/.test(escape.text), 'a script has no host globals', escape.text)
 
@@ -252,6 +257,16 @@ export async function run() {
   const nested = (schema) => Object.values(schema.properties ?? {}).some((p) => p.items?.type === 'array' || nested(p.items ?? {}) || nested(p))
   const offenders = [...tools.keys()].filter((name) => nested(tools.get(name).parameters ?? {}))
   g.check(offenders.length === 0, 'no tool parameter is an array of arrays', offenders.join(', '))
+  // A paint call shows its result, so no separate look is needed after it.
+  const shown = await draw({ strokes: [{ path: '10,10 50,50' }] })
+  g.check(Boolean(shown.image) && /Applied 1 brush stroke\(s\)\..*\nThe canvas now:\n/s.test(shown.text), 'a paint reply carries a glance by default', shown.text.slice(0, 120))
+  const blind = await draw({ see: 'none', strokes: [{ path: '10,10 50,50' }] })
+  g.check(!blind.image && !/canvas now/.test(blind.text), 'see: none returns no picture', blind.text)
+  const close = await call('canvas_script', { see: '0.1,0.1 0.4,0.4', code: 'stroke([[80, 80], [200, 200]])' })
+  g.check(Boolean(close.image) && /That area now:\n/.test(close.text) && /<crop>/.test(close.text), 'see: an area returns that crop', close.text.slice(0, 160))
+  const badSee = await tools.get('canvas_draw').execute({ see: 'everything', strokes: [{ path: '10,10 50,50' }] }, exec)
+  g.check(/Not painted: see is/.test(badSee.text), 'an unreadable see refuses the call', badSee.text)
+
   // With several layers, paint names its layer.
   await request('/mpx/canvas/push', 'POST', { sessionId: 'check', png: PIXEL, meta: { canvas: { width: 680, height: 572 },
     layers: { active: 3, items: [1, 2, 3].map((id) => ({ id, name: 'L' + id, visible: true, locked: false, opacity: 1, mix: 'push' })) } } })
@@ -265,6 +280,38 @@ export async function run() {
     && placed.ops[1]?.type === 'stroke' && placed.ops[1].layerId === 1, 'naming another layer selects it ahead of the strokes', JSON.stringify(placed.ops.map((op) => op.type)))
   const inPlace = await call('canvas_script', { code: 'stroke([[1, 1], [2, 2]])', layer: 3 })
   g.check(inPlace.ops.length === 1 && inPlace.ops[0].layerId === 3, 'naming the active layer sends no select')
+
+  // A script orders its own steps: which layer, what selection, and what to send back.
+  const staged = await call('canvas_script', { code: [
+    'layer(1)', 'stroke([[10, 10], [50, 50]])',
+    'see(100, 100, 300, 300)',
+    'layer(2)', 'select([[100, 100], [300, 100], [200, 300]], 0)', 'stroke([[120, 120], [200, 200]])', 'deselect()',
+    'see()',
+  ].join('\n') })
+  const order = staged.sent.map((op) => (op.type === 'layer' ? op.action + op.layer : op.type === 'stroke' ? 'stroke' + op.layerId
+    : op.type === 'mask' ? (op.mask ? 'mask' : 'unmask') : op.type === 'render' ? (op.crop ? 'crop' : 'whole') : op.type))
+  g.check(order.join(' ') === 'select1 stroke1 flush-ack crop select2 mask stroke2 unmask flush-ack whole',
+    'a script runs layers, selections and views in the order it wrote them', order.join(' '))
+  g.check(staged.images?.length === 2 && /Picture 1 of 2, that area at that point/.test(staged.text) && /Picture 2 of 2, the canvas/.test(staged.text)
+    && staged.sent.filter((op) => op.type === 'stroke')[1].joinsPrevious === true,
+    'each see() sends its own picture, and the strokes stay one undo step', staged.text.slice(0, 200))
+  const mask = staged.sent.find((op) => op.type === 'mask').mask
+  g.check(mask.length === 3 && Math.abs(mask[0][0] - 100 / 680) < 1e-9 && Math.abs(mask[2][1] - 300 / 572) < 1e-9, 'select takes canvas pixels', JSON.stringify(mask[0]))
+  const fresh = await call('canvas_script', { layer: 1, see: 'none', code: 'addLayer("glaze")\nstroke([[10, 10], [50, 50]])' })
+  const add = fresh.sent.find((op) => op.type === 'layer' && op.action === 'add')
+  g.check(fresh.sent[0].action === 'select' && add?.value === 'glaze' && add.required === true
+    && fresh.sent.find((op) => op.type === 'stroke').layerId == null && /1 new layer\(s\)/.test(fresh.text) && !fresh.image,
+    'addLayer goes above the named layer and takes the strokes after it', fresh.text)
+  const quiet = await call('canvas_script', { layer: 3, code: 'stroke([[10, 10], [50, 50]])\nsee(0, 0, 100, 100)' })
+  g.check(quiet.images?.length === 1 && /That area now/.test(quiet.text), 'a script that calls see() gets that view instead of the default glance', quiet.text.slice(0, 120))
+  const script2 = (code) => tools.get('canvas_script').execute({ code }, exec)
+  const lost = await script2('layer(9)\nstroke([[1, 1], [2, 2]])')
+  const greedy = await script2('for (let i = 0; i < 5; i++) see()')
+  const flat = await script2('layer(1)\nselect([[1, 1], [2, 2], [3, 3]])\nstroke([[1, 1], [2, 2]])')
+  const unnamed = await script2('stroke([[1, 1], [2, 2]])\nlayer(1)')
+  g.check(/there is no layer 9/.test(lost.text) && /line 1: RangeError: more than 4 see/.test(greedy.text)
+    && /select: The selection must enclose an area/.test(flat.text) && /say which one with layer/.test(unnamed.text),
+    'a bad step stops the script before anything is painted', [lost.text, greedy.text, flat.text, unnamed.text].map((t) => t.slice(0, 60)).join(' | '))
 
   streamRes.emit('close')
   return g.results

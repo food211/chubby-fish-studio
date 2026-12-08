@@ -59,7 +59,7 @@ const clampIntoRange = (value, low, high) => (Number.isFinite(value) ? Math.min(
 import { createHash, randomUUID } from 'node:crypto'
 import { polygonFill } from './polygon-fill.js'
 import { applyTaper, ellipseFill, ellipsePath, smoothPoints, wobble } from './stroke-shapes.js'
-import { SCRIPT_STROKE_LIMIT, StrokeScriptError, runStrokeScript } from './stroke-script.js'
+import { SCRIPT_STROKE_LIMIT, SCRIPT_VIEW_LIMIT, StrokeScriptError, runStrokeScript } from './stroke-script.js'
 import { closedOutline, parsePath } from './outline-path.js'
 import { LAYER_LIMIT, createLayerStore, isLayerHash, manifestProblem, namesIn, pictureType } from './layer-store.js'
 import { spawn } from 'node:child_process'
@@ -182,8 +182,8 @@ export const inject = ['webServer']
 const CANVAS_PROMPT = [
   'The user has a pigment-mixing painting canvas: the 肥鱼画室 panel in the right sidebar. You can see it and paint on it through the same pigment pipeline the user paints with.',
   'Look at three prices: `canvas_glance` (the whole canvas as a thumbnail — placement and big shapes), `canvas_zoom` (one rectangle in canvas fractions, enlarged — a detail for the price of the crop), `canvas_look` (full size plus brush, palette and colours — when colour or an exact edge matters, or before advising on the painting). `canvas_state` gives the same facts without a picture and is not a look.',
-  'You cannot paint blind: `canvas_draw` refuses strokes until you have looked at the whole canvas this session, and again if the canvas has changed since that look (the user painted, undid, cleared, or the panel reloaded). After a refusal, look (a glance is enough), then draw — never retry it unchanged. Your own strokes and a confirmed clear let you continue painting directly.',
-  '`canvas_script` paints from a short script you write: `stroke(points, options)` per stroke, up to 60 a script, for anything regular or repeated, and it is the only way to paint circles, ellipses, arcs and polygons (`fillEllipse`, `arc`, `fill`). Same guard; one script is one undo step.',
+  'You cannot paint blind: painting is refused until you have looked at the whole canvas this session, and again if the canvas has changed since that look (the user painted, undid, cleared, or the panel reloaded). After a refusal, look (a glance is enough), then paint — never retry it unchanged. Your own strokes and a confirmed clear let you continue painting directly. When to look after that is your call: a paint call replies with a glance of the result unless you say otherwise, so never call `canvas_glance` right after one; pass `see` an area ("0.2,0.3 0.45,0.55") for that part enlarged, or "none" when more strokes follow before there is anything to judge.',
+  '`canvas_script` paints from a short script you write: `stroke(points, options)` per stroke, up to 60 a script, for anything regular or repeated, and it is the only way to paint circles, ellipses, arcs and polygons (`fillEllipse`, `arc`, `fill`). A script also orders its own steps, which saves whole calls: `layer(id)` / `addLayer(name)` for where the next strokes go, `select(shape)` / `deselect()` to keep them inside an outline, `see()` / `see(x1, y1, x2, y2)` for a picture of the canvas at that line of the script. Same guard; the strokes of one script are one undo step.',
   '`canvas_draw` paints strokes written as path strings ("0.36,0.60 0.37,0.65"; "… q cx,cy x,y" is one arc), fills a closed path, tapers, smudges, and carries undo/redo/clear. Coordinates are canvas pixels, or fractions of the canvas when every value is in 0-1. About eight strokes a call: a long call that gets mangled costs the whole batch. Out-of-range values are clamped and the reply lists them; an unknown field refuses the call.',
   `Strokes and Clear go to the layer you name: with more than one layer, \`canvas_draw\` and \`canvas_script\` need \`layer\` (its id), and that layer must be visible and unlocked; looks show the visible composite. At most ${LAYER_LIMIT} layers. \`canvas_layers\` (the "layers" group) edits them as the user can: give a part its own layer only if it may change alone, never one per stroke.`,
   'Brush widths catch people out: a line comes out about 1.5-2x the size wide on every brush except flat (about 1x across its narrow side), and a watercolor lays down roughly half the pigment.',
@@ -1684,54 +1684,90 @@ export function apply(ctx) {
       async execute(args, exec) {
         const sessionId = exec?.agent?.session?.id
         if (!sessionId) return { text: CARD_TEXT.noSession }
-        const entry = snapshots.get(sessionId)
-        const meta = entry?.meta && typeof entry.meta === 'object' ? entry.meta : {}
-        const canvas = meta.canvas && typeof meta.canvas === 'object' ? meta.canvas : {}
-        const canvasWidth = Number(canvas.width) || 0
-        const canvasHeight = Number(canvas.height) || 0
-        if (!canvasWidth || !canvasHeight) {
-          return { text: 'The host does not know the canvas size yet, so these fractions cannot be turned into pixels. Call canvas_glance (or canvas_look) once, then zoom.' }
-        }
-        /** Clamp one fraction into the canvas. */
-        const fraction = (value) => {
-          const number = Number(value)
-          return Number.isFinite(number) ? Math.max(0, Math.min(1, number)) : 0
-        }
-        const corners = typeof args?.area === 'string' ? args.area.trim().split(/[\s,;]+/).map(Number) : []
-        if (corners.length !== 4 || !corners.every(Number.isFinite)) {
-          return { text: 'canvas_zoom takes area, two corners as one string of four fractions from 0 to 1, for example area "0.2,0.3 0.45,0.55". Nothing was rendered.' }
-        }
-        const from = corners.slice(0, 2)
-        const to = corners.slice(2)
-        const leftRatio = Math.min(fraction(from[0]), fraction(to[0]))
-        const rightRatio = Math.max(fraction(from[0]), fraction(to[0]))
-        const topRatio = Math.min(fraction(from[1]), fraction(to[1]))
-        const bottomRatio = Math.max(fraction(from[1]), fraction(to[1]))
-        const crop = {
-          x: Math.min(Math.round(leftRatio * canvasWidth), canvasWidth - 1),
-          y: Math.min(Math.round(topRatio * canvasHeight), canvasHeight - 1),
-          width: Math.max(8, Math.round((rightRatio - leftRatio) * canvasWidth)),
-          height: Math.max(8, Math.round((bottomRatio - topRatio) * canvasHeight)),
-        }
-        crop.width = Math.min(crop.width, canvasWidth - crop.x)
-        crop.height = Math.min(crop.height, canvasHeight - crop.y)
-        const maxWidth = Math.max(240, Math.min(1200, Math.round(Number(args?.maxWidth) || 640)))
-        const rendered = await renderFromPanel(sessionId, { crop, maxWidth })
-        if (!rendered) {
-          return { text: 'The panel did not paint the crop back (it is closed, or still painting). Ask the user to keep the 肥鱼画室 panel open, or call canvas_look for the picture the host already holds.' }
-        }
-        const ref = await storeRender(rendered)
-        if (!ref) return { text: CARD_TEXT.noAttachments }
-        const lines = [
-          '<path>canvas</path>',
-          `<region>from (${leftRatio.toFixed(3)}, ${topRatio.toFixed(3)}) to (${rightRatio.toFixed(3)}, ${bottomRatio.toFixed(3)}) of the canvas</region>`,
-          `<crop>x=${crop.x}, y=${crop.y}, w=${crop.width}, h=${crop.height} (canvas pixels)</crop>`,
-          `<image>${ref.width}x${ref.height} px</image>`,
-          `<scale>x ${(crop.width / ref.width).toFixed(3)}, y ${(crop.height / ref.height).toFixed(3)} (canvas x = ${crop.x} + x_on_image * scale_x, y = ${crop.y} + y_on_image * scale_y)</scale>`,
-        ]
-        return { text: lines.join('\n'), image: ref }
+        return zoomReply(sessionId, args)
       },
     })
+
+    /**
+     * Render one crop of the canvas, enlarged.
+     * @param {string} sessionId - target session.
+     * @param {{ area?: string, maxWidth?: number }} args - the crop and its longest side.
+     * @returns {Promise<{ text: string, image?: object }>} the crop, or why there is none.
+     */
+    async function zoomReply(sessionId, args) {
+      const entry = snapshots.get(sessionId)
+      const meta = entry?.meta && typeof entry.meta === 'object' ? entry.meta : {}
+      const canvas = meta.canvas && typeof meta.canvas === 'object' ? meta.canvas : {}
+      const canvasWidth = Number(canvas.width) || 0
+      const canvasHeight = Number(canvas.height) || 0
+      if (!canvasWidth || !canvasHeight) {
+        return { text: 'The host does not know the canvas size yet, so these fractions cannot be turned into pixels. Call canvas_glance (or canvas_look) once, then zoom.' }
+      }
+      /** Clamp one fraction into the canvas. */
+      const fraction = (value) => {
+        const number = Number(value)
+        return Number.isFinite(number) ? Math.max(0, Math.min(1, number)) : 0
+      }
+      const corners = typeof args?.area === 'string' ? args.area.trim().split(/[\s,;]+/).map(Number) : []
+      if (corners.length !== 4 || !corners.every(Number.isFinite)) {
+        return { text: 'canvas_zoom takes area, two corners as one string of four fractions from 0 to 1, for example area "0.2,0.3 0.45,0.55". Nothing was rendered.' }
+      }
+      const from = corners.slice(0, 2)
+      const to = corners.slice(2)
+      const leftRatio = Math.min(fraction(from[0]), fraction(to[0]))
+      const rightRatio = Math.max(fraction(from[0]), fraction(to[0]))
+      const topRatio = Math.min(fraction(from[1]), fraction(to[1]))
+      const bottomRatio = Math.max(fraction(from[1]), fraction(to[1]))
+      const crop = {
+        x: Math.min(Math.round(leftRatio * canvasWidth), canvasWidth - 1),
+        y: Math.min(Math.round(topRatio * canvasHeight), canvasHeight - 1),
+        width: Math.max(8, Math.round((rightRatio - leftRatio) * canvasWidth)),
+        height: Math.max(8, Math.round((bottomRatio - topRatio) * canvasHeight)),
+      }
+      crop.width = Math.min(crop.width, canvasWidth - crop.x)
+      crop.height = Math.min(crop.height, canvasHeight - crop.y)
+      const maxWidth = Math.max(240, Math.min(1200, Math.round(Number(args?.maxWidth) || 640)))
+      const rendered = await renderFromPanel(sessionId, { crop, maxWidth })
+      if (!rendered) {
+        return { text: 'The panel did not paint the crop back (it is closed, or still painting). Ask the user to keep the 肥鱼画室 panel open, or call canvas_look for the picture the host already holds.' }
+      }
+      const ref = await storeRender(rendered)
+      if (!ref) return { text: CARD_TEXT.noAttachments }
+      const lines = [
+        '<path>canvas</path>',
+        `<region>from (${leftRatio.toFixed(3)}, ${topRatio.toFixed(3)}) to (${rightRatio.toFixed(3)}, ${bottomRatio.toFixed(3)}) of the canvas</region>`,
+        `<crop>x=${crop.x}, y=${crop.y}, w=${crop.width}, h=${crop.height} (canvas pixels)</crop>`,
+        `<image>${ref.width}x${ref.height} px</image>`,
+        `<scale>x ${(crop.width / ref.width).toFixed(3)}, y ${(crop.height / ref.height).toFixed(3)} (canvas x = ${crop.x} + x_on_image * scale_x, y = ${crop.y} + y_on_image * scale_y)</scale>`,
+      ]
+      return { text: lines.join('\n'), image: ref }
+    }
+
+    /**
+     * A selection from a closed outline in canvas pixels: pulled onto the canvas, its edge
+     * given a hand wobble, and scaled to the fractions the panel keeps.
+     * @param {number[][]} outline - the vertices, in pixels.
+     * @param {number} width - canvas width.
+     * @param {number} height - canvas height.
+     * @param {number} [jitter] - edge wobble in pixels, 0-20; 1 when left out.
+     * @returns {{ mask: number[][], pulled: boolean }} the selection, and whether part of it was outside.
+     */
+    function selectionFrom(outline, width, height, jitter) {
+      let pulled = false
+      // An outline that overshoots the canvas means "to the edge", which is what pulling
+      // it onto the edge already says.
+      const pts = outline.map(([x, y]) => {
+        const bounded = [clampIntoRange(x, 0, width), clampIntoRange(y, 0, height)]
+        if (bounded[0] !== x || bounded[1] !== y) pulled = true
+        return bounded
+      })
+      const area = pts.reduce((sum, p, i) => { const q = pts[(i + 1) % pts.length]; return sum + p[0] * q[1] - p[1] * q[0] }, 0)
+      if (Math.abs(area) < 1) throw Error('The selection must enclose an area.')
+      const amount = Math.max(0, Math.min(20, jitter ?? 1))
+      const edge = wobble([...pts, pts[0]], amount, false).slice(0, -1)
+      if (edge.length > MASK_POINT_LIMIT) throw Error(`the outline came to ${edge.length} points, over the ${MASK_POINT_LIMIT} a selection holds. Use fewer curves or a smaller jitter.`)
+      return { mask: edge.map(([x, y]) => [Math.max(0, Math.min(1, x / width)), Math.max(0, Math.min(1, y / height))]), pulled }
+    }
 
     scope.tools.register({
       name: 'canvas_mask',
@@ -1771,22 +1807,10 @@ export function apply(ctx) {
               if (!Array.isArray(r) || r.length !== 4 || !r.every(Number.isFinite)) throw Error('Expected rect as [x1,y1,x2,y2].')
               outline = toPixels([[r[0],r[1]],[r[2],r[1]],[r[2],r[3]],[r[0],r[3]]])
             }
+            ;({ mask, pulled } = selectionFrom(outline, width, height, args.jitter))
           } catch (error) {
             return {text:'Selection not set: ' + error.message}
           }
-          // An outline that overshoots the canvas means "to the edge", which is what pulling
-          // it onto the edge already says.
-          const pts = outline.map(([x,y])=>{
-            const bounded = [clampIntoRange(x,0,width), clampIntoRange(y,0,height)]
-            if (bounded[0]!==x || bounded[1]!==y) pulled = true
-            return bounded
-          })
-          const area = pts.reduce((sum,p,i)=>{const q=pts[(i+1)%pts.length];return sum+p[0]*q[1]-p[1]*q[0]},0)
-          if (Math.abs(area)<1) return {text:'The selection must enclose an area.'}
-          const amount = Math.max(0, Math.min(20, args.jitter ?? 1))
-          const edge = wobble([...pts,pts[0]],amount,false).slice(0,-1)
-          if (edge.length > MASK_POINT_LIMIT) return {text:`Selection not set: the outline came to ${edge.length} points, over the ${MASK_POINT_LIMIT} a selection holds. Use fewer curves or a smaller jitter.`}
-          mask=edge.map(([x,y])=>[Math.max(0,Math.min(1,x/width)),Math.max(0,Math.min(1,y/height))])
         } else if (action !== 'clear') return {text:'Expected set, clear or status.'}
         const ok = await dispatchAndWait(sessionId,[{type:'mask',mask}])
         if (!ok || JSON.stringify(snapshots.get(sessionId)?.meta?.mask ?? null)!==JSON.stringify(mask)) return {text:'Selection change not confirmed; inspect canvas_mask status.'}
@@ -2029,6 +2053,7 @@ export function apply(ctx) {
             description: 'Run one canvas action instead of painting strokes. undo takes back your last canvas_draw call whole (or the user\'s last stroke or layer edit, whichever came last) and replies with a fresh glance, which counts as your look. clear needs no permission and can be undone; check the result. new starts a fresh canvas: every layer, locked ones too, gives way to one blank layer and the selection is released, as one step that undo brings back; use it when the user asks to start over on a clean canvas. The first call only warns; repeat it with confirm: true to go ahead.',
           },
           layer: { type: 'integer', description: 'The layer to paint on or clear, by id (canvas_state and every canvas_layers reply list them). Required as soon as the canvas has more than one layer; that layer becomes the active one, so no select is needed first.' },
+          see: { type: 'string', description: 'What the reply shows of the result, saving a separate look: by default a glance of the whole canvas; an area "x,y x,y" in canvas fractions (as in canvas_zoom) for that part enlarged instead; "none" for no picture, when more strokes follow before there is anything to judge.' },
           steps: { type: 'number', description: 'With undo or redo: how many steps, 1-20. Defaults to 1.' },
           confirm: { type: 'boolean', description: 'With new: true to go ahead after its warning. Without that warning first, it only warns.' },
           strokes: {
@@ -2089,7 +2114,8 @@ export function apply(ctx) {
         schema: { type: 'object', additionalProperties: true },
         render(_args, value) {
           const blocks = [{ type: 'text', text: value.text }]
-          if (value.image) blocks.push({ type: 'image', attachment: value.image })
+          // A script may send back several pictures; they follow the text in its order.
+          for (const image of value.images ?? (value.image ? [value.image] : [])) blocks.push({ type: 'image', attachment: image })
           return blocks
         },
       },
@@ -2196,11 +2222,19 @@ export function apply(ctx) {
 
         const refusal = drawGuardText(sessionId)
         if (refusal) return { text: refusal }
-        if (layerMissing) return { text: layerMissing }
-        if (layerBlocked) return { text: blockedText }
+        // Most paint calls are followed by a look, and a look on its own is a whole model
+        // step; so the reply carries one unless told otherwise.
+        const see = args?.see === undefined || args.see === null || args.see === '' ? 'glance' : String(args.see).trim()
+        const seeArea = see !== 'glance' && see !== 'none'
+        if (seeArea && see.split(/[\s,;]+/).map(Number).filter(Number.isFinite).length !== 4) {
+          return { text: 'Not painted: see is "glance" (the default), "none", or an area of four canvas fractions such as "0.2,0.3 0.45,0.55".' }
+        }
 
-        let strokes = Array.isArray(args?.strokes) ? args.strokes : []
-        if (!strokes.length) return { text: 'Nothing to do: pass strokes, or an action of undo, redo or clear.' }
+        // What to do, in order. canvas_draw has only strokes; a script may put a layer
+        // change, a selection or a view between them.
+        let steps = Array.isArray(args?.steps) ? args.steps
+          : (Array.isArray(args?.strokes) ? args.strokes : []).map((stroke) => ({ stroke }))
+        if (!steps.length) return { text: 'Nothing to do: pass strokes, or an action of undo, redo or clear.' }
         const entryMeta = snapshots.get(sessionId)?.meta
         const metaObject = entryMeta && typeof entryMeta === 'object' ? entryMeta : {}
         const canvasMeta = metaObject.canvas && typeof metaObject.canvas === 'object' ? metaObject.canvas : {}
@@ -2317,11 +2351,11 @@ export function apply(ctx) {
           return { ...stroke, path: undefined, unit: 'pixels', polygon }
         }
         try {
-          strokes = strokes.map(filledPath)
+          steps = steps.map((step) => (step.stroke ? { stroke: filledPath(step.stroke) } : step))
         } catch (error) {
           return { text: 'Not painted: ' + error.message }
         }
-        if (strokes.some((stroke) => readStroke(stroke).asRatio) && (!canvasWidth || !canvasHeight)) {
+        if (steps.some((step) => step.stroke && readStroke(step.stroke).asRatio) && (!canvasWidth || !canvasHeight)) {
           return { text: 'These strokes are given as fractions of the canvas, but the host does not know the canvas size yet, so the fractions cannot be turned into pixels. Call canvas_glance (or canvas_look) once, then send them again.' }
         }
         /** Build the pigment path and, for a fill, its pixel-space clipping contour. */
@@ -2380,7 +2414,8 @@ export function apply(ctx) {
           corrected(`${name} "${String(value)}" is not one of ${allowed.join('/')} and was ignored`)
           return undefined
         }
-        const shapes = strokes.map((input) => {
+        /** One stroke as the ops the panel paints: the pigment, then its outline if it has one. */
+        const opsFor = (input) => {
           const stroke = { ...input }
           const { points, clip, contour } = planFor(stroke)
           if (!points.length) return []
@@ -2406,51 +2441,153 @@ export function apply(ctx) {
               size:stroke.outline.size, brushType:'circle', strength:100, wetness:0, drip:'off' })
           }
           return ops
-        }).filter((parts) => parts.length)
-        // One call is one undo step: every stroke after the first joins its step, so an undo
-        // takes back what the call painted, the unit the model thinks and corrects in.
-        const ops = shapes.flat().map((op, index) => (index ? { ...op, joinsPrevious: true } : op))
-        if (ops.length > 400) {
-          return { text: `That expands to ${ops.length} strokes, which is more than this tool will send in one call. Split it into smaller calls.` }
         }
-        // Waited for in proportion: the panel paints at a hand's pace, never faster.
-        const acked = await dispatchAndWait(sessionId, [...selectFirst, ...ops.map(op => ({ ...op, layerId }))], 20000 + ops.length * STROKE_PAINT_MS)
-        if (acked === null) return { text: CARD_TEXT.notOpen }
-        if (acked?.layerUnavailable) { lastSeen.delete(sessionId); return { text: layerChanged } }
+
+        // The steps become batches for the panel, cut where the script asked to see the
+        // canvas: a batch is painted, its picture taken, then the next batch goes out.
+        // Nothing is sent before every step has been checked, so a bad step paints nothing.
+        const batches = [{ ops: [], strokes: 0 }]
+        // The layer the next stroke lands on: an id, or null for the layer a script just added.
+        let target = layerId
+        let targetChecked = false
+        let strokeOps = 0
+        // Whether the next stroke joins the undo step of the one before it.
+        let joins = false
+        let painted = 0
+        let smudges = 0
+        let added = 0
+        let scriptViews = 0
+        /** Paint on the layer the call named: checked once, at the first step that needs it. */
+        const settleTarget = (batch) => {
+          if (targetChecked) return ''
+          if (layerMissing) return layerMissing
+          if (layerBlocked) return blockedText
+          batch.ops.push(...selectFirst)
+          targetChecked = true
+          return ''
+        }
+        for (const step of steps) {
+          const batch = batches.at(-1)
+          if (step.stroke) {
+            const problem = settleTarget(batch)
+            if (problem) return { text: problem }
+            const parts = opsFor(step.stroke)
+            if (!parts.length) continue
+            if (parts[0].tool === 'smudge') smudges += 1
+            else painted += 1
+            // One call is one undo step: every stroke after the first joins its step, so an
+            // undo takes back what the call painted, the unit the model thinks and corrects in.
+            for (const op of parts) {
+              batch.ops.push({ ...op, layerId: target, ...(joins ? { joinsPrevious: true } : {}) })
+              joins = true
+              strokeOps += 1
+            }
+            batch.strokes += parts.length
+          } else if (step.layer !== undefined) {
+            const found = layerItems.find((item) => item?.id === step.layer)
+            if (!found) return { text: `Nothing done: there is no layer ${step.layer}.\n${describeLayers(layerState ?? {})}` }
+            if (found.locked || !found.visible) return { text: `Nothing done: layer ${step.layer} is ${found.locked ? 'locked' : 'hidden'}. Pick a visible, unlocked layer.` }
+            // required: if the panel cannot do it, the strokes after it are not painted elsewhere.
+            batch.ops.push({ type: 'layer', action: 'select', layer: step.layer, required: true })
+            target = step.layer
+            targetChecked = true
+          } else if (step.addLayer !== undefined) {
+            added += 1
+            if (layerItems.length + added > LAYER_LIMIT) return { text: `Nothing done: addLayer would make more than the ${LAYER_LIMIT} layers a canvas holds.\n${describeLayers(layerState ?? {})}` }
+            // The new layer goes above the one being painted on, so make that one active first.
+            if (!targetChecked && askedLayer !== undefined) {
+              if (layerMissing) return { text: layerMissing }
+              batch.ops.push(...selectFirst)
+            }
+            batch.ops.push({ type: 'layer', action: 'add', layer: null, ...(step.addLayer ? { value: step.addLayer } : {}), required: true })
+            target = null
+            targetChecked = true
+            // The new layer is an undo step of its own, so the strokes on it start another.
+            joins = false
+          } else if (step.select !== undefined) {
+            if (step.select === null) { batch.ops.push({ type: 'mask', mask: null }); continue }
+            try {
+              const outline = step.select.polygon ?? closedOutline(step.select.path, (coords) => coords)
+              batch.ops.push({ type: 'mask', mask: selectionFrom(outline, canvasWidth, canvasHeight, step.select.jitter).mask })
+            } catch (error) {
+              return { text: 'Nothing done, select: ' + error.message }
+            }
+          } else if (step.see) {
+            scriptViews += 1
+            batch.view = step.see === 'canvas' ? {} : {
+              area: `${step.see[0] / canvasWidth},${step.see[1] / canvasHeight} ${step.see[2] / canvasWidth},${step.see[3] / canvasHeight}`,
+            }
+            batches.push({ ops: [], strokes: 0 })
+          }
+        }
+        if (strokeOps > 400) {
+          return { text: `That expands to ${strokeOps} strokes, which is more than this tool will send in one call. Split it into smaller calls.` }
+        }
+        // A script that chose its own views gets those; otherwise the reply shows the result
+        // as see says.
+        if (!scriptViews && see !== 'none') batches.at(-1).view = seeArea ? { area: see } : {}
+
+        const views = []
+        let acked = true
+        for (const batch of batches) {
+          if (batch.ops.length) {
+            // Waited for in proportion: the panel paints at a hand's pace, never faster.
+            acked = await dispatchAndWait(sessionId, batch.ops, 20000 + batch.strokes * STROKE_PAINT_MS)
+            if (acked === null) return { text: CARD_TEXT.notOpen }
+            if (acked?.layerUnavailable) { lastSeen.delete(sessionId); return { text: layerChanged } }
+            if (!acked) break
+          }
+          if (batch.view) {
+            const shown = batch.view.area ? await zoomReply(sessionId, { area: batch.view.area }) : await glanceReply(sessionId, {})
+            views.push({ ...shown, area: Boolean(batch.view.area) })
+          }
+        }
         // Its own strokes are the one change it is allowed not to look at again; a timed
         // out ack means the picture may not have reached the host yet, so look next time.
         if (acked) lastSeen.set(sessionId, stampOf(snapshots.get(sessionId)))
         else lastSeen.delete(sessionId)
         if (acked) ownDrawAt.set(sessionId, Date.now())
-        const smudges = shapes.filter((parts) => parts[0].tool === 'smudge').length
-        const painted = shapes.length - smudges
         const parts = []
         if (painted) parts.push(`${painted} brush stroke(s)`)
         if (smudges) parts.push(`${smudges} smudge stroke(s)`)
-        const tail = acked
-          ? 'The canvas is updated; canvas_glance shows the result cheaply if you need to check it.'
-          : 'Still painting; call canvas_glance in a moment for the result.'
+        if (added) parts.push(`${added} new layer(s)`)
+        const tail = acked ? 'The canvas is updated.' : 'Still painting; call canvas_glance in a moment for the result.'
         // Every clamp that happened along the way, including the ones counted while a
         // polygon or a curve was still being expanded.
         if (pulledPoints) corrected(`${pulledPoints} point(s) outside the canvas were pulled onto the edge`)
         const fixed = corrections.length ? ` Corrected to a legal value: ${corrections.join('; ')}.` : ''
-        return { text: `Applied ${parts.join(' and ')}. ${tail} One undo takes the whole call back.${fixed}` }
+        const undo = !strokeOps ? '' : added
+          ? ' Undo goes back in steps here: the strokes after a new layer, the layer itself, then the strokes before it.'
+          : ' One undo takes the whole call back.'
+        const done = parts.length ? `Applied ${parts.join(' and ')}. ${tail}` : (acked ? 'Done.' : tail)
+        const said = `${done}${undo}${fixed}`
+        if (!views.length) return { text: said }
+        const shownAs = (view, index) => (views.length === 1
+          ? (view.area ? 'That area now' : 'The canvas now')
+          : `Picture ${index + 1} of ${views.length}, ${view.area ? 'that area' : 'the canvas'} at that point of the script`)
+        const images = views.map((view) => view.image).filter(Boolean)
+        return {
+          text: [said, ...views.map((view, index) => `${shownAs(view, index)}:\n${view.text}`)].join('\n'),
+          image: images[0],
+          images,
+        }
       },
     }
     scope.tools.register(drawTool)
 
     scope.tools.register({
       name: 'canvas_script',
-      description: `Paint by writing code: a short synchronous JavaScript script computes the paths and calls stroke(points, options) for each stroke. Best for anything regular or repeated (hatching, grass, hair, strokes that fade with distance, curves from a formula), and the only way to paint a circle, ellipse, arc or polygon: fillEllipse(340, 200, 60, 60, { color: "#d33" }) fills a disc, stroke(arc(340, 200, 60, 60), { size: 3 }) draws its ring, fill([[100, 300], [220, 300], [160, 200]], { color: "#283" }) fills a triangle. The whole script is one undo step and needs a look first, like canvas_draw. At most ${SCRIPT_STROKE_LIMIT} strokes per script, each painted as real pigment at about half a second, so paint a part, look, then script the next part. Nothing is painted if the script throws; the reply names the line.`,
+      description: `Paint by writing code: a short synchronous JavaScript script computes the paths and calls stroke(points, options) for each stroke. Best for anything regular or repeated (hatching, grass, hair, strokes that fade with distance, curves from a formula), and the only way to paint a circle, ellipse, arc or polygon: fillEllipse(340, 200, 60, 60, { color: "#d33" }) fills a disc, stroke(arc(340, 200, 60, 60), { size: 3 }) draws its ring, fill([[100, 300], [220, 300], [160, 200]], { color: "#283" }) fills a triangle. A script also orders its own steps, so one call can do what took several: layer(id) or addLayer(name) say where the strokes after it go, select(shape) and deselect() keep them inside an outline, and see() or see(x1, y1, x2, y2) sends back a picture of the canvas as it is at that point, at most ${SCRIPT_VIEW_LIMIT} per script. Look when you have something to judge, not after every stroke. The strokes of a script are one undo step and need a look first, like canvas_draw. At most ${SCRIPT_STROKE_LIMIT} strokes per script, each painted as real pigment at about half a second. Nothing is painted if the script throws or a step cannot be done; the reply names the line or the step.`,
       parameters: {
         type: 'object',
         additionalProperties: false,
         required: ['code'],
         properties: {
-          layer: { type: 'integer', description: 'The layer to paint on, by id (canvas_state and every canvas_layers reply list them). Required as soon as the canvas has more than one layer; that layer becomes the active one, so no select is needed first.' },
+          see: { type: 'string', description: 'What the reply shows of the result, saving a separate look: by default a glance of the whole canvas; an area "x,y x,y" in canvas fractions (as in canvas_zoom) for that part enlarged instead; "none" for no picture, when more strokes follow before there is anything to judge. Only used when the script does not call see() itself.' },
+          layer: { type: 'integer', description: 'The layer the script starts on, by id (canvas_state and every canvas_layers reply list them). With more than one layer, give this or call layer(id) in the script before the first stroke.' },
           code: {
             type: 'string',
-            description: 'The script. Globals: canvas {width, height} in pixels; brush {type, size, strength, wetness, color}, the panel settings now; stroke(points, options) with points [[x, y] or [x, y, pressure 0-1], …] in canvas pixels, painted exactly as given (no smoothing), and options any of color, size, strength, wetness, spacing, brushType, tool, usePressure, pressureCurve, drip, dripAmount with the meanings they have in canvas_draw; print(…) to send values back. Path helpers return points, to pass to stroke: smooth(points) rounds a polyline into a curve (a three-point path is a sharp V without it); taper(points, "in"|"out"|"both") adds a pressure ramp; arc(cx, cy, rx, ry, fromDeg, toDeg) is an ellipse outline or part of one; path("x,y q x,y x,y") samples a curved path string; wobble(points, pixels) adds a hand tremor; mirror(points, "x"|"y") reflects about the canvas centre line. Fills paint at once, their brush sized to the shape, so their options take no size: fill(polygonOrPathString, options), fillEllipse(cx, cy, rx, ry, options), plus outline {color, size} for a line on the edge. Standard JavaScript (Math, loops, functions) is available; the canvas cannot be read from inside a script.',
+            description: 'The script. Globals: canvas {width, height} in pixels; brush {type, size, strength, wetness, color}, the panel settings now; stroke(points, options) with points [[x, y] or [x, y, pressure 0-1], …] in canvas pixels, painted exactly as given (no smoothing), and options any of color, size, strength, wetness, spacing, brushType, tool, usePressure, pressureCurve, drip, dripAmount with the meanings they have in canvas_draw; print(…) to send values back. Path helpers return points, to pass to stroke: smooth(points) rounds a polyline into a curve (a three-point path is a sharp V without it); taper(points, "in"|"out"|"both") adds a pressure ramp; arc(cx, cy, rx, ry, fromDeg, toDeg) is an ellipse outline or part of one; path("x,y q x,y x,y") samples a curved path string; wobble(points, pixels) adds a hand tremor; mirror(points, "x"|"y") reflects about the canvas centre line. Fills paint at once, their brush sized to the shape, so their options take no size: fill(polygonOrPathString, options), fillEllipse(cx, cy, rx, ry, options), plus outline {color, size} for a line on the edge. Steps, all in canvas pixels, taking effect for what follows them: layer(id) paints on that layer; addLayer(name) adds one above the layer being painted and paints on it; select(polygonOrPathString, jitterPixels = 1) keeps strokes inside that outline until deselect() (a selection left on stays after the script); see() sends back the whole canvas as a thumbnail and see(x1, y1, x2, y2) that rectangle enlarged, each as the canvas is at that line. Standard JavaScript (Math, loops, functions) is available. The script itself cannot read the canvas: the pictures come back to you with the reply.',
           },
         },
       },
@@ -2477,12 +2614,12 @@ export function apply(ctx) {
           return { text: `Nothing painted, the script failed at ${error.message}` }
         }
         const printed = script.printed ? `\nPrinted:\n${script.printed.trimEnd()}` : ''
-        if (!script.strokes.length) return { text: `Nothing painted: the script ran but never called stroke().${printed}` }
+        if (!script.steps.length) return { text: `Nothing done: the script ran but asked for nothing (no stroke, fill, layer, select or see).${printed}` }
         // A script owns its paths: pixels as written, no corner rounding. A fill is a
         // shape rather than a path, and is wound exactly as canvas_draw winds one.
-        const strokes = script.strokes.map((stroke) => (stroke.points
-          ? { ...stroke, unit: 'pixels', smooth: false } : { ...stroke, unit: 'pixels' }))
-        const painted = await drawTool.paint({ strokes, layer: args?.layer }, exec)
+        const steps = script.steps.map((step) => (!step.stroke ? step : { stroke: step.stroke.points
+          ? { ...step.stroke, unit: 'pixels', smooth: false } : { ...step.stroke, unit: 'pixels' } }))
+        const painted = await drawTool.paint({ steps, layer: args?.layer, see: args?.see }, exec)
         return { ...painted, text: `${painted.text}${printed}` }
       },
     })
