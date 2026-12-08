@@ -32,6 +32,7 @@
     "polygon-fill.js",
     "outline-path.js",
     "layer-store.js",
+    "stroke-script.js",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",

@@ -78,11 +78,18 @@ const withinRatioBand = (value) => Number.isFinite(value) && Math.abs(value) <= 
  * @type {number}
  */
 const MASK_POINT_LIMIT = 4096
+/**
+ * About how long the panel spends on one stroke: it paints each one across animation
+ * frames, as a hand would, so the wet passes accumulate, then pauses before the next.
+ * @type {number}
+ */
+const STROKE_PAINT_MS = 500
 /** Clamp, but leave NaN alone so the caller's own validation can still see it. */
 const clampIntoRange = (value, low, high) => (Number.isFinite(value) ? Math.min(high, Math.max(low, value)) : value)
 
 import { createHash, randomUUID } from 'node:crypto'
 import { polygonFill } from './polygon-fill.js'
+import { SCRIPT_STROKE_LIMIT, StrokeScriptError, runStrokeScript } from './stroke-script.js'
 import { closedOutline, parsePath } from './outline-path.js'
 import { LAYER_LIMIT, createLayerStore, isLayerHash, manifestProblem, namesIn, pictureType } from './layer-store.js'
 import { spawn } from 'node:child_process'
@@ -206,6 +213,7 @@ const CANVAS_PROMPT = [
   'The user has a pigment-mixing painting canvas: the 肥鱼画室 panel in the right sidebar. You can see it and paint on it through the same pigment pipeline the user paints with.',
   'Look at three prices: `canvas_glance` (the whole canvas as a thumbnail — placement and big shapes), `canvas_zoom` (one rectangle in canvas fractions, enlarged — a detail for the price of the crop), `canvas_look` (full size plus brush, palette and colours — when colour or an exact edge matters, or before advising on the painting). `canvas_state` gives the same facts without a picture and is not a look.',
   'You cannot paint blind: `canvas_draw` refuses strokes until you have looked at the whole canvas this session, and again if the canvas has changed since that look (the user painted, undid, cleared, or the panel reloaded). After a refusal, look (a glance is enough), then draw — never retry it unchanged. Your own strokes and a confirmed clear let you continue painting directly.',
+  '`canvas_script` paints from code you write: a short script computes the paths and calls `stroke(points, options)` per stroke, for anything regular or repeated; same guard, one undo step per script.',
   '`canvas_draw` paints strokes, and also carries `smudge` plus the undo/redo/clear actions; every stroke lands in the user undo stack. Points are canvas pixels, or fractions of the canvas when every value is in 0-1 (a value a little outside, up to 1.25, still reads as a fraction and is pulled back onto the edge). Out-of-range numbers and coordinates are clamped to the nearest legal value and the reply lists what was corrected, so a stroke still paints instead of failing.',
   `Strokes and Clear paint the active layer (canvas_state), which must be visible and unlocked; looks show the visible composite. At most ${LAYER_LIMIT} layers. \`canvas_layers\` (the "layers" group) edits them as the user can: give a part its own layer only if it may change alone, never one per stroke.`,
   'Keep a call to a handful of strokes, about eight: a long or wide call that gets mangled costs the whole batch, while small calls lose only their own. A path can be the compact string "0.36,0.60 0.37,0.65", sturdier for long paths, and curves are curves — "… q cx,cy x,y" is one arc.',
@@ -1385,13 +1393,13 @@ export function apply(ctx) {
    * @returns {Promise<{ layerUnavailable: boolean, layers: object[] } | false | null>} the
    *   receipt once the canvas shows the result; false if none came in time; null if no panel is open.
    */
-  async function dispatchAndWait(sessionId, ops) {
+  async function dispatchAndWait(sessionId, ops, waitMs = 20000) {
     const id = `draw-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     const finished = new Promise((resolve) => {
       // Generous wait: strokes paint one at a time with a pause between them, so a
       // full batch legitimately takes seconds. A client without the ack still gives
       // up early rather than stalling the tool.
-      const timer = setTimeout(() => { pendingDone.delete(id); resolve(false) }, 20000)
+      const timer = setTimeout(() => { pendingDone.delete(id); resolve(false) }, waitMs)
       pendingDone.set(id, (result) => { clearTimeout(timer); pendingDone.delete(id); resolve(result) })
     })
     if (!dispatch(sessionId, [...ops, { type: 'flush-ack', id }])) {
@@ -2031,7 +2039,7 @@ export function apply(ctx) {
       },
     }, { when: whenToolGroupLoaded('notes') })
 
-    scope.tools.register({
+    const drawTool = {
       name: 'canvas_draw',
       description: 'Paint on the user painting canvas through the same pigment-mixing pipeline the user paints with, or undo / redo / clear. Coordinates are canvas pixels, or 0-1 fractions of the canvas when every value is within 0-1 (measure those straight off a glance). Each call is one step in the user undo stack, however many strokes it carries. Refuses strokes until you have looked at or cleared this session canvas, and again if the canvas changed since that look.',
       parameters: {
@@ -2551,7 +2559,8 @@ export function apply(ctx) {
         if (ops.length > 400) {
           return { text: `That expands to ${ops.length} strokes, which is more than this tool will send in one call. Split it into smaller shapes or fewer polygon vertices.` }
         }
-        const acked = await dispatchAndWait(sessionId, ops.map(op => ({ ...op, layerId })))
+        // Waited for in proportion: the panel paints at a hand's pace, never faster.
+        const acked = await dispatchAndWait(sessionId, ops.map(op => ({ ...op, layerId })), 20000 + ops.length * STROKE_PAINT_MS)
         if (acked === null) return { text: CARD_TEXT.notOpen }
         if (acked?.layerUnavailable) { lastSeen.delete(sessionId); return { text: layerChanged } }
         // Its own strokes are the one change it is allowed not to look at again; a timed
@@ -2572,6 +2581,52 @@ export function apply(ctx) {
         if (pulledPoints) corrected(`${pulledPoints} point(s) outside the canvas were pulled onto the edge`)
         const fixed = corrections.length ? ` Corrected to a legal value: ${corrections.join('; ')}.` : ''
         return { text: `Applied ${parts.join(' and ')}. ${tail} One undo takes the whole call back.${fixed}` }
+      },
+    }
+    scope.tools.register(drawTool)
+
+    scope.tools.register({
+      name: 'canvas_script',
+      description: `Paint by writing code: a short synchronous JavaScript script computes the paths and calls stroke(points, options) for each stroke. Best for anything regular or repeated (hatching, grass, hair, strokes that fade with distance, curves from a formula). The whole script is one undo step and needs a look first, like canvas_draw. At most ${SCRIPT_STROKE_LIMIT} strokes per script, each painted as real pigment at about half a second, so paint a part, look, then script the next part. Nothing is painted if the script throws; the reply names the line.`,
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['code'],
+        properties: {
+          code: {
+            type: 'string',
+            description: 'The script. Globals: canvas {width, height} in pixels; brush {type, size, strength, wetness, color}, the panel settings now; stroke(points, options) with points [[x, y] or [x, y, pressure 0-1], …] in canvas pixels, painted exactly as given (no smoothing), and options any of color, size, strength, wetness, spacing, brushType, tool, usePressure, pressureCurve, drip, dripAmount with the meanings they have in canvas_draw; print(…) to send values back. Standard JavaScript (Math, loops, functions) is available; the canvas cannot be read from inside a script.',
+          },
+        },
+      },
+      output: drawTool.output,
+      async execute(args, exec) {
+        const sessionId = exec?.agent?.session?.id
+        if (!sessionId) return { text: CARD_TEXT.noSession }
+        // Refused before the script runs: a stale view makes its coordinates meaningless.
+        const refusal = drawGuardText(sessionId)
+        if (refusal) return { text: refusal }
+        const meta = snapshots.get(sessionId)?.meta ?? {}
+        const width = Number(meta.canvas?.width) || 0
+        const height = Number(meta.canvas?.height) || 0
+        if (!width || !height) return { text: CARD_TEXT.notOpen }
+        let script
+        try {
+          script = runStrokeScript(args?.code, {
+            canvas: { width, height },
+            brush: { type: meta.brush?.type, size: meta.brush?.size, strength: meta.concentration,
+              wetness: meta.wetness, color: meta.colors?.foreground },
+          })
+        } catch (error) {
+          if (!(error instanceof StrokeScriptError)) throw error
+          return { text: `Nothing painted, the script failed at ${error.message}` }
+        }
+        const printed = script.printed ? `\nPrinted:\n${script.printed.trimEnd()}` : ''
+        if (!script.strokes.length) return { text: `Nothing painted: the script ran but never called stroke().${printed}` }
+        // A script owns its paths: pixels as written, no corner rounding.
+        const strokes = script.strokes.map((stroke) => ({ ...stroke, unit: 'pixels', smooth: false }))
+        const painted = await drawTool.execute({ strokes }, exec)
+        return { ...painted, text: `${painted.text}${printed}` }
       },
     })
 

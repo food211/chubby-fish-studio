@@ -27,6 +27,7 @@ DSH 从 Skill 打开下列文件。独立 MCP 用 `canvas_guide` 的 `topic` 传
 | `references/craft.md` | 起草稿、画画时该想着的美术常识、画法怎么对上工具 | 要画一张新图之前 |
 | `references/tools.md` | 每把工具的用法、代价、返回、常见误用 | 不确定该调哪把 |
 | `references/parameters.md` | 笔触全部字段、合法范围、自动夹取、形状与路径写法 | 写复杂笔触或形状之前 |
+| `references/script.md` | `canvas_script`：写一段代码算路径再下笔，脚本里能用什么、上限、例子 | 要画有规律或成片重复的东西 |
 | `references/recording.md` | 录制、导出格式、GIF/视频裁剪配方、面板 ● 键 | 用户说"录下来" |
 | `references/selection.md` | `canvas_mask` 选区：矩形、多边形、曲线轮廓、抖动边 | 笔触要守在一条边界里 |
 | `references/layers.md` | `canvas_layers` 图层：分层时机、各操作、混合模式 | 要分层画、或用户提到图层 |

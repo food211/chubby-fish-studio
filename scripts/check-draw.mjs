@@ -71,10 +71,10 @@ export async function run() {
   await tools.get('canvas_look').execute({}, exec)
 
   // Play the panel: confirm each batch and paint back each render the tool asks for.
-  const draw = async (args) => {
+  const call = async (name, args) => {
     frames.length = 0
     let settled = false
-    const pending = tools.get('canvas_draw').execute(args, exec).finally(() => { settled = true })
+    const pending = tools.get(name).execute(args, exec).finally(() => { settled = true })
     const answered = new Set()
     let acked = false
     for (let tick = 0; tick < 400 && !settled; tick += 1) {
@@ -100,6 +100,8 @@ export async function run() {
     }
     return { text: result.text, image: result.image, ops }
   }
+
+  const draw = (args) => call('canvas_draw', args)
 
   const inside = (points) => points.every(([x, y]) => x >= 0 && y >= 0 && x <= 680 && y <= 572)
 
@@ -163,6 +165,36 @@ export async function run() {
   g.check(/Undid 3 step/.test(undone.text) && Boolean(undone.image), 'undo replies with a fresh glance', undone.text.slice(0, 80))
   const after = await draw({ strokes: [{ path: '0.2,0.2 0.3,0.3', size: 10 }] })
   g.check(/Applied 1 brush/.test(after.text), 'that glance counts as a look', after.text.slice(0, 80))
+
+  // A script paints through the same road: one call, one undo step, paths as written.
+  const script = (code) => tools.get('canvas_script').execute({ code }, exec)
+  const fan = await call('canvas_script', { code: [
+    'for (let i = 0; i < 5; i++) {',
+    '  const x = 100 + i * 40',
+    "  stroke([[x, 100], [x + 13, 180], [x, 260]], { size: 6, brushType: 'circle', color: '#224488' })",
+    '}',
+    'print(canvas.width, canvas.height)',
+  ].join('\n') })
+  g.check(fan.ops.length === 5, 'a script paints every stroke it asks for', String(fan.ops.length))
+  g.check(fan.ops.slice(1).every((entry) => entry.joinsPrevious) && !fan.ops[0].joinsPrevious, 'a whole script is one undo step')
+  g.check(JSON.stringify(fan.ops[1].points) === '[[140,100],[153,180],[140,260]]', 'script paths are painted as written, unsmoothed', JSON.stringify(fan.ops[1].points))
+  g.check(fan.ops[0].size === 6 && fan.ops[0].brushType === 'circle' && fan.ops[0].color === '#224488', 'stroke options reach the brush')
+  g.check(/Applied 5 brush stroke\(s\)/.test(fan.text) && /Printed:\n680 572/.test(fan.text), 'the reply counts the strokes and returns what was printed', fan.text)
+
+  const thrown = await script('const a = 1\nstroke([[10, 10], [20, "x"]])')
+  g.check(/Nothing painted/.test(thrown.text) && /line 2/.test(thrown.text) && /points\[1\]/.test(thrown.text), 'a bad point names its line and index', thrown.text)
+  const syntax = await script('const a = 1\nfor (')
+  g.check(/Nothing painted/.test(syntax.text) && /line 2/.test(syntax.text) && /SyntaxError/.test(syntax.text), 'a syntax error names its line', syntax.text)
+  const option = await script('stroke([[1, 1], [2, 2]], { colour: "#fff" })')
+  g.check(/unknown colour/.test(option.text), 'an unknown option is named', option.text)
+  const endless = await script('while (true) {}')
+  g.check(/stopped after/.test(endless.text), 'a loop that never ends is stopped', endless.text)
+  const tooMany = await script('for (let i = 0; i < 61; i++) stroke([[1, 1], [2, 2]])')
+  g.check(/more than 60 strokes/.test(tooMany.text), 'the stroke limit is enforced', tooMany.text)
+  const idle = await script('const unused = canvas.width')
+  g.check(/never called stroke/.test(idle.text), 'a script that paints nothing says so', idle.text)
+  const escape = await script('print(typeof require, typeof process, typeof fetch)')
+  g.check(/undefined undefined undefined/.test(escape.text), 'a script has no host globals', escape.text)
 
   streamRes.emit('close')
   return g.results
