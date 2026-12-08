@@ -580,6 +580,7 @@ function __mpxClearCanvas() {
     state.layers.find(layer => layer.id === state.active).pixels = null;
     __mpxLoadActiveLayer(livePainter);
     livePainter.pushHistoryFrame();
+    __mpxLogEvent('clear', { layer: state.active });
     updateHistoryButtons();
     saveCanvasToStorage();
     return true;
@@ -800,7 +801,7 @@ const __mpxRecorder = (function () {
         if (phase === 'recording' || phase === 'paused') lastActivityAt = performance.now();
     }
 
-    function start() {
+    function start(wanted) {
         if (phase !== 'idle') return { ok: false, reason: 'busy', phase: phase };
         if (!supported()) return { ok: false, reason: 'unsupported' };
         try {
@@ -836,6 +837,8 @@ const __mpxRecorder = (function () {
                     bytes: blob.size,
                     frames: frameCount,
                     durationMs: Math.max(0, performance.now() - startedAt - pausedMs),
+                    // Taken while the clip's clock still runs: the log's last line is stamped with it.
+                    strokes: __mpxLogTake(),
                 };
                 chunks = [];
                 setPhase('idle');
@@ -846,6 +849,7 @@ const __mpxRecorder = (function () {
             };
             encoder.start(1000);
             setPhase('recording');
+            __mpxLogReset(Boolean(wanted && wanted.strokeLog));
             FrameScheduler.register(TASK_NAME, tick, 90);
             return { ok: true, mime: mime || 'video/webm' };
         } catch (error) {
@@ -1027,10 +1031,34 @@ else vendor = replaceOnce(vendor, resizeTarget, `    __mpxCaptureLayer(painter);
 vendor = replaceOnce(vendor, '    painter.writeFromPixels(newPixels, newCanvasW, newCanvasH);', `    painter._mpxLayers = { ...layerState, layers, frames: [], step: -1 };
     window._painter = painter;
     __mpxLoadActiveLayer(painter);`, 'restore resized layers')
+// The stroke log listens where a stroke is born, stamped and finished, whoever holds the brush.
+vendor = replaceOnce(vendor, `    brushManager.refreshRandomBrush(canvasSize, currentBrush);
+    currentStrokeBrushCanvas = brushManager.createBrushTexture(canvasSize, currentBrush);`,
+  `    brushManager.refreshRandomBrush(canvasSize, currentBrush);
+    currentStrokeBrushCanvas = brushManager.createBrushTexture(canvasSize, currentBrush);
+    __mpxLogOpen(type, __mpxAgentPainting ? 'agent' : 'user', color);`, 'stroke log: begin')
+vendor = replaceOnce(vendor, `    if (!color || !painter) return null;
+
+    const colorRGB = hexToRgb(color);`, `    if (!color || !painter) return null;
+    __mpxLogPoint(x, y, pressure);
+
+    const colorRGB = hexToRgb(color);`, 'stroke log: brush point')
+vendor = replaceOnce(vendor, `function smudgeAlongPath(x1, y1, x2, y2) {
+    if (!painter) return;`, `function smudgeAlongPath(x1, y1, x2, y2) {
+    if (!painter) return;
+    __mpxLogPoint(x1, y1, 1);
+    __mpxLogPoint(x2, y2, 1);`, 'stroke log: smudge point')
+vendor = replaceOnce(vendor, `        pushSnapshot();
+        smudgeSnapshotCache = null;`, `        pushSnapshot();
+        __mpxLogClose();
+        smudgeSnapshotCache = null;`, 'stroke log: end')
+vendor = replaceOnce(vendor, `    if (step > 0) restoreState(step - 1);`, `    if (step > 0) { restoreState(step - 1); __mpxLogEvent('undo'); }`, 'stroke log: undo')
+vendor = replaceOnce(vendor, `    if (step < len - 1) restoreState(step + 1);`, `    if (step < len - 1) { restoreState(step + 1); __mpxLogEvent('redo'); }`, 'stroke log: redo')
 vendor = 'let painter = null;\n' + vendor
 vendor += '\n' + readFileSync(join(HERE, 'mask-runtime.js'), 'utf8') + '\n'
 vendor += '\n' + readFileSync(join(HERE, 'layers-runtime.js'), 'utf8').replace('__MPX_LAYER_LIMIT__', String(LAYER_LIMIT)) + '\n'
 vendor += '\n' + readFileSync(join(HERE, 'pixel-runtime.js'), 'utf8') + '\n'
+vendor += '\n' + readFileSync(join(HERE, 'strokelog-runtime.js'), 'utf8') + '\n'
 vendor += API_TAIL
 
 // ------------------------------------------------------------------ css

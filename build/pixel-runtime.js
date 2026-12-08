@@ -20,7 +20,7 @@ function __mpxEditBegin() {
     return {
         paint, state, layer, width, height,
         // Worked on as a copy: history tiles point into the buffer the layer holds now.
-        pixels: layer.pixels ? new Uint8Array(layer.pixels) : null,
+        pixels: layer.pixels ? new Uint8ClampedArray(layer.pixels) : null,
         selection: __mpxMask
             ? __mpxRasterOutline(__mpxMask.map(([x, y]) => [x * width, y * height]), width, height)
                 .getContext('2d').getImageData(0, 0, width, height).data
@@ -34,10 +34,12 @@ function __mpxEditBegin() {
 function __mpxEditApply(work, shape, ink) {
     if (!work.pixels) {
         if (!ink) return 0;
-        work.pixels = new Uint8Array(work.width * work.height * 4);
+        work.pixels = new Uint8ClampedArray(work.width * work.height * 4);
     }
     const points = shape.outline || shape.path;
     if (!Array.isArray(points) || !points.length) return 0;
+    // The picture is about to change without a brush stroke: the recorder must look.
+    __mpxRecorder.poke();
     const wide = Math.max(1, Number(shape.size) || brushSize);
     const reach = shape.outline ? 1 : wide / 2 + 1;
     const x0 = Math.max(0, Math.floor(Math.min(...points.map(p => p[0])) - reach));
@@ -124,6 +126,7 @@ function __mpxErase(shape, options) {
     if (!work) return { ok: false, reason: 'layer-unavailable' };
     __mpxEditApply(work, shape);
     const erased = __mpxEditEnd(work, Boolean(options && options.joinsPrevious === true));
+    if (erased) __mpxLogShape('erase', 'agent', shape.outline || shape.path, shape.outline ? { fill: true } : { size: shape.size });
     if (erased) __mpxLastAgentStep = __mpxHistoryTip(work.paint);
     return { ok: true, erased };
 }
@@ -226,6 +229,7 @@ function __mpxGradient(outline, gradient, options) {
         into[0] = ramp[at]; into[1] = ramp[at + 1]; into[2] = ramp[at + 2];
     });
     const filled = __mpxEditEnd(work, Boolean(options && options.joinsPrevious === true));
+    if (filled) __mpxLogShape('gradient', 'agent', outline, { fill: true, gradient });
     if (filled) __mpxLastAgentStep = __mpxHistoryTip(work.paint);
     return { ok: true, filled };
 }
@@ -309,6 +313,8 @@ mixCanvas.addEventListener('pointerdown', (event) => {
     const at = __mpxEraserPoint(event);
     __mpxEraserCursor(event);
     __mpxEraserDrag = { work, pointer: event.pointerId, last: at };
+    __mpxLogOpen('erase', 'user', null);
+    __mpxLogPoint(at[0], at[1], 1);
     try { mixCanvas.setPointerCapture(event.pointerId); } catch (_error) {}
     __mpxEditApply(work, { path: [at], size: brushSize });
 }, true);
@@ -323,6 +329,7 @@ mixCanvas.addEventListener('pointermove', (event) => {
     const at = __mpxEraserPoint(event);
     __mpxEditApply(drag.work, { path: [drag.last, at], size: brushSize });
     drag.last = at;
+    __mpxLogPoint(at[0], at[1], 1);
 }, true);
 for (const type of ['pointerup', 'pointercancel']) {
     mixCanvas.addEventListener(type, (event) => {
@@ -332,6 +339,7 @@ for (const type of ['pointerup', 'pointercancel']) {
         __mpxEraserDrag = null;
         try { mixCanvas.releasePointerCapture(event.pointerId); } catch (_error) {}
         __mpxEditEnd(drag.work, false);
+        __mpxLogClose({ size: brushSize });
     }, true);
 }
 mixCanvas.addEventListener('pointerleave', () => { __mpxEraserRing.style.display = 'none'; }, true);

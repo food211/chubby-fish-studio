@@ -53,6 +53,11 @@ window.__ModuleLoader__.load({
       "Choose folder…": "选择文件夹…",
       "Default": "用默认",
       "Export format": "导出格式",
+      "Debug: stroke data": "调试：笔迹数据",
+      "Save strokes with recordings": "录制时同时存笔迹",
+      "Off": "关",
+      "On": "开",
+      "While a recording runs, every stroke by you or the agent is written to a .strokes.ndjson file next to the video: brush, colour, path, pressure, and its time in the clip. Nothing is kept outside recordings.": "录制期间，你和 agent 画的每一笔都会写进视频旁边的 .strokes.ndjson 文件：用的笔、颜色、路径、压感，以及它在视频里的时间。不录制的时候什么都不存。",
       "Pick any: each recording is saved in every chosen format. MP4 and GIF need ffmpeg installed on this computer; without it only the WebM is saved.": "可以多选，录完每种格式各存一份。MP4 和 GIF 需要电脑装有 ffmpeg，没装的话只存 WebM。",
       'Saved as WebM only: MP4 and GIF need ffmpeg installed': '只存了 WebM：MP4 和 GIF 需要先装 ffmpeg',
       'Saved, but {formats} could not be made': '已保存，但 {formats} 转换失败',
@@ -10580,6 +10585,7 @@ function beginStroke(type, color = null, startX = 0, startY = 0, pressure = 1.0)
     };
     brushManager.refreshRandomBrush(canvasSize, currentBrush);
     currentStrokeBrushCanvas = brushManager.createBrushTexture(canvasSize, currentBrush);
+    __mpxLogOpen(type, __mpxAgentPainting ? 'agent' : 'user', color);
 
     if (type === 'smudge') {
         // 只记录起始坐标，用于距离衰减计算
@@ -10651,6 +10657,7 @@ function endStroke() {
             engine: currentEngine
         });
         pushSnapshot();
+        __mpxLogClose();
         smudgeSnapshotCache = null;
         currentStroke = null;
         updateHistoryButtons();
@@ -10795,7 +10802,7 @@ function updateHistoryButtons() {
 function undo() {
     if (!painter) return;
     const step = painter.getHistoryStep();
-    if (step > 0) restoreState(step - 1);
+    if (step > 0) { restoreState(step - 1); __mpxLogEvent('undo'); }
 }
 
 /**
@@ -10805,7 +10812,7 @@ function redo() {
     if (!painter) return;
     const step = painter.getHistoryStep();
     const len  = painter.getHistoryLength();
-    if (step < len - 1) restoreState(step + 1);
+    if (step < len - 1) { restoreState(step + 1); __mpxLogEvent('redo'); }
 }
 
 /**
@@ -10852,6 +10859,7 @@ function unionDirtyRect(a, b) {
  */
 function drawBrush(x, y, color, prevX = x, prevY = y, pressure = 1.0) {
     if (!color || !painter) return null;
+    __mpxLogPoint(x, y, pressure);
 
     const colorRGB = hexToRgb(color);
 
@@ -10909,6 +10917,8 @@ function drawBrush(x, y, color, prevX = x, prevY = y, pressure = 1.0) {
  */
 function smudgeAlongPath(x1, y1, x2, y2) {
     if (!painter) return;
+    __mpxLogPoint(x1, y1, 1);
+    __mpxLogPoint(x2, y2, 1);
     // 涂抹不响应压感：稳定的粗细与力度让拖动均匀
     const brushCanvas = currentStrokeBrushCanvas
         || brushManager.createBrushTexture(Math.max(2, Math.round(brushSize / 2) * 2), currentBrush);
@@ -12276,7 +12286,7 @@ function __mpxEditBegin() {
     return {
         paint, state, layer, width, height,
         // Worked on as a copy: history tiles point into the buffer the layer holds now.
-        pixels: layer.pixels ? new Uint8Array(layer.pixels) : null,
+        pixels: layer.pixels ? new Uint8ClampedArray(layer.pixels) : null,
         selection: __mpxMask
             ? __mpxRasterOutline(__mpxMask.map(([x, y]) => [x * width, y * height]), width, height)
                 .getContext('2d').getImageData(0, 0, width, height).data
@@ -12290,10 +12300,12 @@ function __mpxEditBegin() {
 function __mpxEditApply(work, shape, ink) {
     if (!work.pixels) {
         if (!ink) return 0;
-        work.pixels = new Uint8Array(work.width * work.height * 4);
+        work.pixels = new Uint8ClampedArray(work.width * work.height * 4);
     }
     const points = shape.outline || shape.path;
     if (!Array.isArray(points) || !points.length) return 0;
+    // The picture is about to change without a brush stroke: the recorder must look.
+    __mpxRecorder.poke();
     const wide = Math.max(1, Number(shape.size) || brushSize);
     const reach = shape.outline ? 1 : wide / 2 + 1;
     const x0 = Math.max(0, Math.floor(Math.min(...points.map(p => p[0])) - reach));
@@ -12380,6 +12392,7 @@ function __mpxErase(shape, options) {
     if (!work) return { ok: false, reason: 'layer-unavailable' };
     __mpxEditApply(work, shape);
     const erased = __mpxEditEnd(work, Boolean(options && options.joinsPrevious === true));
+    if (erased) __mpxLogShape('erase', 'agent', shape.outline || shape.path, shape.outline ? { fill: true } : { size: shape.size });
     if (erased) __mpxLastAgentStep = __mpxHistoryTip(work.paint);
     return { ok: true, erased };
 }
@@ -12482,6 +12495,7 @@ function __mpxGradient(outline, gradient, options) {
         into[0] = ramp[at]; into[1] = ramp[at + 1]; into[2] = ramp[at + 2];
     });
     const filled = __mpxEditEnd(work, Boolean(options && options.joinsPrevious === true));
+    if (filled) __mpxLogShape('gradient', 'agent', outline, { fill: true, gradient });
     if (filled) __mpxLastAgentStep = __mpxHistoryTip(work.paint);
     return { ok: true, filled };
 }
@@ -12565,6 +12579,8 @@ mixCanvas.addEventListener('pointerdown', (event) => {
     const at = __mpxEraserPoint(event);
     __mpxEraserCursor(event);
     __mpxEraserDrag = { work, pointer: event.pointerId, last: at };
+    __mpxLogOpen('erase', 'user', null);
+    __mpxLogPoint(at[0], at[1], 1);
     try { mixCanvas.setPointerCapture(event.pointerId); } catch (_error) {}
     __mpxEditApply(work, { path: [at], size: brushSize });
 }, true);
@@ -12579,6 +12595,7 @@ mixCanvas.addEventListener('pointermove', (event) => {
     const at = __mpxEraserPoint(event);
     __mpxEditApply(drag.work, { path: [drag.last, at], size: brushSize });
     drag.last = at;
+    __mpxLogPoint(at[0], at[1], 1);
 }, true);
 for (const type of ['pointerup', 'pointercancel']) {
     mixCanvas.addEventListener(type, (event) => {
@@ -12588,6 +12605,7 @@ for (const type of ['pointerup', 'pointercancel']) {
         __mpxEraserDrag = null;
         try { mixCanvas.releasePointerCapture(event.pointerId); } catch (_error) {}
         __mpxEditEnd(drag.work, false);
+        __mpxLogClose({ size: brushSize });
     }, true);
 }
 mixCanvas.addEventListener('pointerleave', () => { __mpxEraserRing.style.display = 'none'; }, true);
@@ -12614,6 +12632,124 @@ document.addEventListener('keydown', (event) => {
         __mpxSetEraser(false);
     }
 }, true);
+
+
+// ===================== stroke log =====================
+// What was painted during a recording, as data: one record per stroke, each stamped with
+// where it sits on the clip's own timeline, so the video beside it supplies the picture
+// before and after every stroke. Nothing is kept unless the recording asked for it.
+
+const __MPX_LOG_VERSION = 1;
+/** A point closer than this to the last kept one says nothing new (canvas pixels). */
+const __MPX_LOG_MIN_STEP = 0.5;
+
+let __mpxLogLines = null;   // null: this recording keeps no log
+let __mpxLogOpenStroke = null;
+let __mpxLogCount = 0;
+
+function __mpxLogRound(value) {
+    return Math.round(value * 10) / 10;
+}
+
+/** Milliseconds into the clip, the clock every record is stamped with. */
+function __mpxLogClock() {
+    return Math.round(__mpxRecorder.state().elapsedMs);
+}
+
+/** A recording starts: keep a log for it, or none. */
+function __mpxLogReset(wanted) {
+    __mpxLogOpenStroke = null;
+    __mpxLogCount = 0;
+    __mpxLogLines = wanted ? [JSON.stringify({
+        v: __MPX_LOG_VERSION,
+        k: 'session',
+        app: 'chubby-fish-studio',
+        started: new Date().toISOString(),
+        canvas: [mixCanvas.width, mixCanvas.height],
+        engine: currentEngine,
+    })] : null;
+}
+
+/** A stroke begins. `by` is who holds the tool: 'user' or 'agent'. */
+function __mpxLogOpen(tool, by, color) {
+    if (!__mpxLogLines) return;
+    const paint = __mpxPainter();
+    const record = {
+        k: 'stroke',
+        i: __mpxLogCount,
+        by: by,
+        tool: tool,
+        t0: __mpxLogClock(),
+        t1: 0,
+        layer: paint ? __mpxLayerState(paint).active : null,
+    };
+    if (tool === 'brush' || tool === 'smudge') {
+        // What the engine is holding at this moment, not the sliders: an agent stroke sets
+        // the engine directly. `mix` is the shader's mix strength (0-0.85, density = mix²).
+        record.brush = {
+            type: currentBrush.type,
+            size: brushSize,
+            mix: paint ? Math.round(paint.baseMixStrength * 1000) / 1000 : null,
+            wetness: toolStates.watercolor.wetness,
+        };
+        if (tool === 'smudge') record.brush.smudge = smudgeStrength;
+    }
+    if (color) record.color = color;
+    if (__mpxMask) record.sel = __mpxMask.map(([x, y]) => [Math.round(x * 1000) / 1000, Math.round(y * 1000) / 1000]);
+    __mpxLogOpenStroke = { record: record, x: [], y: [], p: [], dt: [], pressed: false, startedAt: performance.now() };
+}
+
+/** One more place the tool touched, in canvas pixels. */
+function __mpxLogPoint(x, y, pressure) {
+    const open = __mpxLogOpenStroke;
+    if (!open) return;
+    const count = open.x.length;
+    if (count && Math.hypot(x - open.x[count - 1], y - open.y[count - 1]) < __MPX_LOG_MIN_STEP) return;
+    const force = Number.isFinite(pressure) ? Math.round(pressure * 100) / 100 : 1;
+    if (force !== 1) open.pressed = true;
+    open.x.push(__mpxLogRound(x));
+    open.y.push(__mpxLogRound(y));
+    open.p.push(force);
+    open.dt.push(Math.round(performance.now() - open.startedAt));
+}
+
+/** The stroke is done; `extra` carries what only this kind of stroke has. */
+function __mpxLogClose(extra) {
+    const open = __mpxLogOpenStroke;
+    __mpxLogOpenStroke = null;
+    if (!open || !__mpxLogLines || !open.x.length) return;
+    const record = Object.assign(open.record, extra || {});
+    record.t1 = __mpxLogClock();
+    record.x = open.x;
+    record.y = open.y;
+    if (open.pressed) record.p = open.p;
+    record.dt = open.dt;
+    __mpxLogLines.push(JSON.stringify(record));
+    __mpxLogCount += 1;
+}
+
+/** A whole shape laid in one go (the agent's erase and gradient). */
+function __mpxLogShape(tool, by, points, extra) {
+    __mpxLogOpen(tool, by, null);
+    for (const point of points) __mpxLogPoint(point[0], point[1], 1);
+    __mpxLogClose(extra);
+}
+
+/** Something that changes the picture without a stroke: undo, redo, clear. */
+function __mpxLogEvent(kind, extra) {
+    if (!__mpxLogLines) return;
+    __mpxLogLines.push(JSON.stringify(Object.assign({ k: kind, t: __mpxLogClock() }, extra || {})));
+}
+
+/** The recording ends: hand over its log as NDJSON text ('' when none was kept). */
+function __mpxLogTake() {
+    const lines = __mpxLogLines;
+    __mpxLogLines = null;
+    __mpxLogOpenStroke = null;
+    if (!lines) return '';
+    lines.push(JSON.stringify({ k: 'end', t: __mpxLogClock(), strokes: __mpxLogCount }));
+    return lines.join('\n') + '\n';
+}
 
 
 
@@ -12939,6 +13075,7 @@ function __mpxClearCanvas() {
     state.layers.find(layer => layer.id === state.active).pixels = null;
     __mpxLoadActiveLayer(livePainter);
     livePainter.pushHistoryFrame();
+    __mpxLogEvent('clear', { layer: state.active });
     updateHistoryButtons();
     saveCanvasToStorage();
     return true;
@@ -13159,7 +13296,7 @@ const __mpxRecorder = (function () {
         if (phase === 'recording' || phase === 'paused') lastActivityAt = performance.now();
     }
 
-    function start() {
+    function start(wanted) {
         if (phase !== 'idle') return { ok: false, reason: 'busy', phase: phase };
         if (!supported()) return { ok: false, reason: 'unsupported' };
         try {
@@ -13195,6 +13332,8 @@ const __mpxRecorder = (function () {
                     bytes: blob.size,
                     frames: frameCount,
                     durationMs: Math.max(0, performance.now() - startedAt - pausedMs),
+                    // Taken while the clip's clock still runs: the log's last line is stamped with it.
+                    strokes: __mpxLogTake(),
                 };
                 chunks = [];
                 setPhase('idle');
@@ -13205,6 +13344,7 @@ const __mpxRecorder = (function () {
             };
             encoder.start(1000);
             setPhase('recording');
+            __mpxLogReset(Boolean(wanted && wanted.strokeLog));
             FrameScheduler.register(TASK_NAME, tick, 90);
             return { ok: true, mime: mime || 'video/webm' };
         } catch (error) {
@@ -13625,7 +13765,7 @@ return {
       const recorder = controller.api.recorder;
       if (!recorder) return { ok: false, reason: 'this panel build has no recorder' };
       if (op.action === 'start') {
-        const started = recorder.start();
+        const started = recorder.start({ strokeLog: Boolean(controller.settings && controller.settings.strokeLog) });
         if (!started || !started.ok) return { ok: false, reason: (started && started.reason) || 'start failed' };
         return { ok: true };
       }
@@ -13650,6 +13790,7 @@ return {
         bytes: stopped.bytes,
         frames: stopped.frames,
         durationMs: stopped.durationMs,
+        strokes: stopped.strokes || '',
       };
     }
 
@@ -13971,7 +14112,7 @@ return {
     // ------------------------------------------- settings, look mode, and inbox
 
     const SETTINGS_KEY = 'mpx:settings:v1';
-    const DEFAULT_SETTINGS = { mode: 'manual', minStrokes: 3, minPixelChange: 6, cooldownSec: 45, recordDir: '', recordFormats: ['webm', 'mp4'] };
+    const DEFAULT_SETTINGS = { mode: 'manual', minStrokes: 3, minPixelChange: 6, cooldownSec: 45, recordDir: '', recordFormats: ['webm', 'mp4'], strokeLog: false };
     const RECORD_FORMATS = ['webm', 'mp4', 'gif'];
     const RECORD_FORMAT_LABELS = { webm: 'WebM', mp4: 'MP4', gif: 'GIF' };
     // Settings saved before formats became a multi-choice held one string.
@@ -13994,6 +14135,7 @@ return {
       const formats = Array.isArray(merged.recordFormats) ? merged.recordFormats : [];
       merged.recordFormats = RECORD_FORMATS.filter((format) => formats.includes(format));
       if (!merged.recordFormats.length) merged.recordFormats = DEFAULT_SETTINGS.recordFormats.slice();
+      merged.strokeLog = merged.strokeLog === true;
       return merged;
     }
 
@@ -14068,7 +14210,7 @@ return {
      * That is what makes the recording folder and the export format apply to the user's
      * clips too — a browser download would always land in the download folder instead.
      */
-    function saveClipToHost(blob, settings) {
+    function saveClipToHost(blob, settings, strokes) {
       return blobToBase64(blob).then((data) => {
         if (!data) return null;
         return fetch('/mpx/canvas/save', {
@@ -14078,6 +14220,7 @@ return {
             data,
             dir: (settings && settings.recordDir) || '',
             formats: (settings || DEFAULT_SETTINGS).recordFormats,
+            strokes: strokes || '',
           }),
         }).then((response) => (response.ok ? response.json() : null)).catch(() => null);
       });
@@ -14337,6 +14480,18 @@ return {
         '</div>',
         `<p class="mpx-hint">${t('Pick any: each recording is saved in every chosen format. MP4 and GIF need ffmpeg installed on this computer; without it only the WebM is saved.')}</p>`,
 
+        // A debug feature: out of sight until the version label is clicked five times, or it is on.
+        '<div data-mpx-debug hidden>',
+        `<p class="mpx-section">${t('Debug: stroke data')}</p>`,
+        '<div class="mpx-box">',
+        `<div class="mpx-field"><label>${t('Save strokes with recordings')}</label><div class="mpx-seg">`
+          + `<button type="button" data-mpx-strokelog="off">${t('Off')}</button>`
+          + `<button type="button" data-mpx-strokelog="on">${t('On')}</button>`
+          + '</div></div>',
+        '</div>',
+        `<p class="mpx-hint">${t('While a recording runs, every stroke by you or the agent is written to a .strokes.ndjson file next to the video: brush, colour, path, pressure, and its time in the clip. Nothing is kept outside recordings.')}</p>`,
+        '</div>',
+
         `<p class="mpx-section">${t('When the agent looks')}</p>`,
         '<div class="mpx-box">',
         `<div class="mpx-field"><label>${t('Mode')}</label><div class="mpx-seg">`
@@ -14432,6 +14587,27 @@ return {
         draftRecordDir = '';
         renderRecordDir();
       });
+
+      const strokeLogButtons = [...modal.querySelectorAll('[data-mpx-strokelog]')];
+      let draftStrokeLog = false;
+      const debugRows = modal.querySelector('[data-mpx-debug]');
+      const DEBUG_CLICKS = 5;
+      let debugClicks = 0;
+      modal.querySelector('.mpx-version').addEventListener('click', () => {
+        debugClicks += 1;
+        if (debugClicks >= DEBUG_CLICKS) debugRows.hidden = false;
+      });
+      function refreshStrokeLog() {
+        for (const option of strokeLogButtons) {
+          option.setAttribute('aria-pressed', (option.dataset.mpxStrokelog === 'on') === draftStrokeLog ? 'true' : 'false');
+        }
+      }
+      for (const option of strokeLogButtons) {
+        option.addEventListener('click', () => {
+          draftStrokeLog = option.dataset.mpxStrokelog === 'on';
+          refreshStrokeLog();
+        });
+      }
 
       const formatButtons = [...modal.querySelectorAll('[data-mpx-format]')];
       let draftFormats = DEFAULT_SETTINGS.recordFormats.slice();
@@ -14551,6 +14727,11 @@ return {
         renderRecordDir();
         draftFormats = settings.recordFormats.slice();
         refreshFormat();
+        draftStrokeLog = settings.strokeLog === true;
+        refreshStrokeLog();
+        // Shown while it is on, so whoever turned it on can always turn it off.
+        debugClicks = 0;
+        debugRows.hidden = !draftStrokeLog;
         draftMode = settings.mode;
         refreshDraft();
         refreshMode();
@@ -14630,6 +14811,7 @@ return {
           cooldownSec: clampInt(cooldownInput.value, 0, 600, DEFAULT_SETTINGS.cooldownSec),
           recordDir: draftRecordDir,
           recordFormats: draftFormats,
+          strokeLog: draftStrokeLog,
         };
         controller.settings = next;
         saveSettings(next);
@@ -14817,9 +14999,9 @@ return {
        * so both buttons and the agent end up in the same place; only when the host cannot
        * take it does the browser's download folder step in.
        */
-      async function saveRecording(blob) {
+      async function saveRecording(blob, strokes) {
         const kb = Math.round((blob.size || 0) / 1024);
-        const reply = await saveClipToHost(blob, controller.settings);
+        const reply = await saveClipToHost(blob, controller.settings, strokes);
         if (reply && reply.ok) {
           // A format the user chose but did not get is said out loud, not just missing.
           const failed = Array.isArray(reply.failed) ? reply.failed : [];
@@ -14843,7 +15025,7 @@ return {
 
       recordButton.addEventListener('click', async () => {
         if (recorder.state().phase === 'idle') {
-          const started = recorder.start();
+          const started = recorder.start({ strokeLog: controller.settings.strokeLog === true });
           if (!started.ok) {
             showRecToast(started.reason === 'unsupported'
               ? t('This browser has no MediaRecorder')
@@ -14858,7 +15040,7 @@ return {
         const result = await recorder.stop();
         refreshRecord();
         if (result && result.ok && result.blob && result.bytes > 0) {
-          await saveRecording(result.blob);
+          await saveRecording(result.blob, result.strokes);
         } else {
           showRecToast(t('Nothing was captured — keep the panel visible while painting'), 3200);
         }

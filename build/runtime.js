@@ -53,6 +53,11 @@ window.__ModuleLoader__.load({
       "Choose folder…": "选择文件夹…",
       "Default": "用默认",
       "Export format": "导出格式",
+      "Debug: stroke data": "调试：笔迹数据",
+      "Save strokes with recordings": "录制时同时存笔迹",
+      "Off": "关",
+      "On": "开",
+      "While a recording runs, every stroke by you or the agent is written to a .strokes.ndjson file next to the video: brush, colour, path, pressure, and its time in the clip. Nothing is kept outside recordings.": "录制期间，你和 agent 画的每一笔都会写进视频旁边的 .strokes.ndjson 文件：用的笔、颜色、路径、压感，以及它在视频里的时间。不录制的时候什么都不存。",
       "Pick any: each recording is saved in every chosen format. MP4 and GIF need ffmpeg installed on this computer; without it only the WebM is saved.": "可以多选，录完每种格式各存一份。MP4 和 GIF 需要电脑装有 ffmpeg，没装的话只存 WebM。",
       'Saved as WebM only: MP4 and GIF need ffmpeg installed': '只存了 WebM：MP4 和 GIF 需要先装 ffmpeg',
       'Saved, but {formats} could not be made': '已保存，但 {formats} 转换失败',
@@ -486,7 +491,7 @@ __MPX_VENDOR__
       const recorder = controller.api.recorder;
       if (!recorder) return { ok: false, reason: 'this panel build has no recorder' };
       if (op.action === 'start') {
-        const started = recorder.start();
+        const started = recorder.start({ strokeLog: Boolean(controller.settings && controller.settings.strokeLog) });
         if (!started || !started.ok) return { ok: false, reason: (started && started.reason) || 'start failed' };
         return { ok: true };
       }
@@ -511,6 +516,7 @@ __MPX_VENDOR__
         bytes: stopped.bytes,
         frames: stopped.frames,
         durationMs: stopped.durationMs,
+        strokes: stopped.strokes || '',
       };
     }
 
@@ -832,7 +838,7 @@ __MPX_VENDOR__
     // ------------------------------------------- settings, look mode, and inbox
 
     const SETTINGS_KEY = 'mpx:settings:v1';
-    const DEFAULT_SETTINGS = { mode: 'manual', minStrokes: 3, minPixelChange: 6, cooldownSec: 45, recordDir: '', recordFormats: ['webm', 'mp4'] };
+    const DEFAULT_SETTINGS = { mode: 'manual', minStrokes: 3, minPixelChange: 6, cooldownSec: 45, recordDir: '', recordFormats: ['webm', 'mp4'], strokeLog: false };
     const RECORD_FORMATS = ['webm', 'mp4', 'gif'];
     const RECORD_FORMAT_LABELS = { webm: 'WebM', mp4: 'MP4', gif: 'GIF' };
     // Settings saved before formats became a multi-choice held one string.
@@ -855,6 +861,7 @@ __MPX_VENDOR__
       const formats = Array.isArray(merged.recordFormats) ? merged.recordFormats : [];
       merged.recordFormats = RECORD_FORMATS.filter((format) => formats.includes(format));
       if (!merged.recordFormats.length) merged.recordFormats = DEFAULT_SETTINGS.recordFormats.slice();
+      merged.strokeLog = merged.strokeLog === true;
       return merged;
     }
 
@@ -929,7 +936,7 @@ __MPX_VENDOR__
      * That is what makes the recording folder and the export format apply to the user's
      * clips too — a browser download would always land in the download folder instead.
      */
-    function saveClipToHost(blob, settings) {
+    function saveClipToHost(blob, settings, strokes) {
       return blobToBase64(blob).then((data) => {
         if (!data) return null;
         return fetch('/mpx/canvas/save', {
@@ -939,6 +946,7 @@ __MPX_VENDOR__
             data,
             dir: (settings && settings.recordDir) || '',
             formats: (settings || DEFAULT_SETTINGS).recordFormats,
+            strokes: strokes || '',
           }),
         }).then((response) => (response.ok ? response.json() : null)).catch(() => null);
       });
@@ -1198,6 +1206,18 @@ __MPX_VENDOR__
         '</div>',
         `<p class="mpx-hint">${t('Pick any: each recording is saved in every chosen format. MP4 and GIF need ffmpeg installed on this computer; without it only the WebM is saved.')}</p>`,
 
+        // A debug feature: out of sight until the version label is clicked five times, or it is on.
+        '<div data-mpx-debug hidden>',
+        `<p class="mpx-section">${t('Debug: stroke data')}</p>`,
+        '<div class="mpx-box">',
+        `<div class="mpx-field"><label>${t('Save strokes with recordings')}</label><div class="mpx-seg">`
+          + `<button type="button" data-mpx-strokelog="off">${t('Off')}</button>`
+          + `<button type="button" data-mpx-strokelog="on">${t('On')}</button>`
+          + '</div></div>',
+        '</div>',
+        `<p class="mpx-hint">${t('While a recording runs, every stroke by you or the agent is written to a .strokes.ndjson file next to the video: brush, colour, path, pressure, and its time in the clip. Nothing is kept outside recordings.')}</p>`,
+        '</div>',
+
         `<p class="mpx-section">${t('When the agent looks')}</p>`,
         '<div class="mpx-box">',
         `<div class="mpx-field"><label>${t('Mode')}</label><div class="mpx-seg">`
@@ -1293,6 +1313,27 @@ __MPX_VENDOR__
         draftRecordDir = '';
         renderRecordDir();
       });
+
+      const strokeLogButtons = [...modal.querySelectorAll('[data-mpx-strokelog]')];
+      let draftStrokeLog = false;
+      const debugRows = modal.querySelector('[data-mpx-debug]');
+      const DEBUG_CLICKS = 5;
+      let debugClicks = 0;
+      modal.querySelector('.mpx-version').addEventListener('click', () => {
+        debugClicks += 1;
+        if (debugClicks >= DEBUG_CLICKS) debugRows.hidden = false;
+      });
+      function refreshStrokeLog() {
+        for (const option of strokeLogButtons) {
+          option.setAttribute('aria-pressed', (option.dataset.mpxStrokelog === 'on') === draftStrokeLog ? 'true' : 'false');
+        }
+      }
+      for (const option of strokeLogButtons) {
+        option.addEventListener('click', () => {
+          draftStrokeLog = option.dataset.mpxStrokelog === 'on';
+          refreshStrokeLog();
+        });
+      }
 
       const formatButtons = [...modal.querySelectorAll('[data-mpx-format]')];
       let draftFormats = DEFAULT_SETTINGS.recordFormats.slice();
@@ -1412,6 +1453,11 @@ __MPX_VENDOR__
         renderRecordDir();
         draftFormats = settings.recordFormats.slice();
         refreshFormat();
+        draftStrokeLog = settings.strokeLog === true;
+        refreshStrokeLog();
+        // Shown while it is on, so whoever turned it on can always turn it off.
+        debugClicks = 0;
+        debugRows.hidden = !draftStrokeLog;
         draftMode = settings.mode;
         refreshDraft();
         refreshMode();
@@ -1491,6 +1537,7 @@ __MPX_VENDOR__
           cooldownSec: clampInt(cooldownInput.value, 0, 600, DEFAULT_SETTINGS.cooldownSec),
           recordDir: draftRecordDir,
           recordFormats: draftFormats,
+          strokeLog: draftStrokeLog,
         };
         controller.settings = next;
         saveSettings(next);
@@ -1678,9 +1725,9 @@ __MPX_VENDOR__
        * so both buttons and the agent end up in the same place; only when the host cannot
        * take it does the browser's download folder step in.
        */
-      async function saveRecording(blob) {
+      async function saveRecording(blob, strokes) {
         const kb = Math.round((blob.size || 0) / 1024);
-        const reply = await saveClipToHost(blob, controller.settings);
+        const reply = await saveClipToHost(blob, controller.settings, strokes);
         if (reply && reply.ok) {
           // A format the user chose but did not get is said out loud, not just missing.
           const failed = Array.isArray(reply.failed) ? reply.failed : [];
@@ -1704,7 +1751,7 @@ __MPX_VENDOR__
 
       recordButton.addEventListener('click', async () => {
         if (recorder.state().phase === 'idle') {
-          const started = recorder.start();
+          const started = recorder.start({ strokeLog: controller.settings.strokeLog === true });
           if (!started.ok) {
             showRecToast(started.reason === 'unsupported'
               ? t('This browser has no MediaRecorder')
@@ -1719,7 +1766,7 @@ __MPX_VENDOR__
         const result = await recorder.stop();
         refreshRecord();
         if (result && result.ok && result.blob && result.bytes > 0) {
-          await saveRecording(result.blob);
+          await saveRecording(result.blob, result.strokes);
         } else {
           showRecToast(t('Nothing was captured — keep the panel visible while painting'), 3200);
         }

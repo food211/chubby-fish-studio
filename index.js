@@ -487,14 +487,22 @@ function recordingDirName(wanted) {
  * @param {Buffer} bytes - the webm the panel uploaded.
  * @param {unknown} wantedDir - the panel's recording folder.
  * @param {unknown} wantedFormats - the panel's format list, see recordingFormats().
- * @returns {Promise<{ dir: string, files: string[], needsFfmpeg: boolean, indexed: boolean, failed: string[] }>}
+ * @param {unknown} strokes - the clip's stroke log as NDJSON text, when the panel kept one.
+ * @returns {Promise<{ dir: string, files: string[], strokesFile: string | null, needsFfmpeg: boolean, indexed: boolean, failed: string[] }>}
  */
-async function saveRecordingClip(bytes, wantedDir, wantedFormats) {
+async function saveRecordingClip(bytes, wantedDir, wantedFormats, strokes) {
   const formats = recordingFormats(wantedFormats)
   const dir = await prepareRecordingDir(wantedDir)
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
   const file = join(dir, `chubby-fish-${stamp}.webm`)
   await writeFile(file, bytes)
+  // The stroke log is stamped with times on this clip's timeline, so it carries the clip's
+  // name: whichever format the video ends up in, the two are found together.
+  let strokesFile = null
+  if (typeof strokes === 'string' && strokes.trim()) {
+    strokesFile = join(dir, `chubby-fish-${stamp}.strokes.ndjson`)
+    await writeFile(strokesFile, strokes, 'utf8')
+  }
   const polished = await exportRecording(file, formats)
   // An export-only format deletes the webm once the conversion worked, so list what is
   // actually on disk instead of announcing a file the next step removed.
@@ -506,7 +514,7 @@ async function saveRecordingClip(bytes, wantedDir, wantedFormats) {
       files.push(candidate)
     } catch { /* converted away, or the export failed */ }
   }
-  return { dir, files, needsFfmpeg: polished.needsFfmpeg, indexed: polished.indexed, failed: polished.failed }
+  return { dir, files, strokesFile, needsFfmpeg: polished.needsFfmpeg, indexed: polished.indexed, failed: polished.failed }
 }
 
 /**
@@ -1181,12 +1189,13 @@ export function apply(ctx) {
       const bytes = base64 ? Buffer.from(base64, 'base64') : Buffer.alloc(0)
       if (!bytes.length) { json(res, 400, { ok: false, reason: 'empty-recording' }); return }
       try {
-        const clip = await saveRecordingClip(bytes, payload?.dir, payload?.formats)
+        const clip = await saveRecordingClip(bytes, payload?.dir, payload?.formats, payload?.strokes)
         json(res, 200, {
           ok: true,
           dir: clip.dir,
           file: clip.files[0] ?? null,
           files: clip.files,
+          strokesFile: clip.strokesFile,
           needsFfmpeg: clip.needsFfmpeg,
           failed: clip.failed,
           indexed: clip.indexed,
@@ -2882,7 +2891,7 @@ export function apply(ctx) {
         try {
           // The panel's settings carry a recording folder and an export format; the clip
           // goes where the user's own ● button puts it.
-          const clip = await saveRecordingClip(bytes, reply.recordDir, reply.recordFormats)
+          const clip = await saveRecordingClip(bytes, reply.recordDir, reply.recordFormats, reply.strokes)
           const seconds = Math.round((Number(reply.durationMs) || 0) / 1000)
           const frames = Number(reply.frames) || 0
           const lines = [
@@ -2890,6 +2899,7 @@ export function apply(ctx) {
             ...clip.files.map((saved) => `- ${saved}`),
             `${Math.round(bytes.length / 1024)} KB, ${frames} frames, about ${seconds}s of painting.`,
           ]
+          if (clip.strokesFile) lines.push(`Stroke data (the user turned it on): ${clip.strokesFile}`)
           if (clip.needsFfmpeg) {
             lines.push('The chosen mp4/gif formats need ffmpeg, which is not on this host: the clip was kept as webm. Install ffmpeg, or choose only WebM in the panel settings.')
           } else if (clip.failed.length) {

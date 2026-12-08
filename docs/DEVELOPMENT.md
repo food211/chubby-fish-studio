@@ -184,6 +184,31 @@ node scripts/check.mjs locale   # 只跑一组：package / locale / skill / draw
 
 这些脚本只读仓库、不碰运行中的应用；`draw` 那组用一条假的 SSE 面板和真实的 ack 路由，所以不需要打开画室。
 
+## 笔迹数据（调试功能）
+
+给"以后拿作画过程训练模型"留的数据口子，默认关。打开方式：设置窗口里连点 5 下右上角的版本号，出现「调试：笔迹数据」，选「开」再应用。开着的时候这一栏一直显示，方便关掉。
+
+只在录制期间收集：每段录制除了视频，旁边多一个同名的 `chubby-fish-<时间>.strokes.ndjson`。画面不另存——每一笔都带着它在视频时间轴上的起止时间，要"画之前 / 画之后"的图，按时间去视频里取帧。
+
+一行一条记录（NDJSON），时间单位是毫秒，坐标是画布像素：
+
+| 记录 | 字段 |
+| --- | --- |
+| `{"k":"session"}` 第一行 | `v` 格式版本（现在是 1）、`started`、`canvas` [宽, 高]、`engine` |
+| `{"k":"stroke"}` 一笔 | `i` 序号；`by` 谁画的（`user` / `agent`）；`tool`（`brush` / `smudge` / `erase` / `gradient`）；`t0` `t1` 在视频里的起止时间；`layer` 图层号；`color`；`brush` {type, size, mix, wetness}；`x` `y` 路径（每个印章一个点）；`p` 压感（全是 1 时省略）；`dt` 每个点距落笔的毫秒数；有选区时带 `sel`（0–1 的比例坐标） |
+| `{"k":"undo"}` `{"k":"redo"}` `{"k":"clear"}` | `t` 发生的时间 |
+| `{"k":"end"}` 最后一行 | `t` 视频总长、`strokes` 笔数 |
+
+几点要知道的：
+
+- `brush.mix` 是引擎实际用的混色强度（0–0.85，上色比例 = mix²），不是滑块读数——agent 的笔不经过滑块。
+- `erase` 和 `gradient` 没有 `brush`；带 `fill: true` 的是按轮廓整块处理，`x` `y` 是轮廓顶点；`gradient` 另带渐变的起止和颜色。
+- 视频会把画面静止的时间剪掉，所以 `t0` `t1` 是剪过之后的时间，和视频对得上，和真实钟表对不上。精度大约一帧。
+- 视频是有损压缩的，取出来的帧不是逐像素精确的画布。
+- 水彩的晕染在收笔之后还会继续一小会儿，"这一笔的结果"要取到下一笔 `t0` 之前的那一帧。
+
+`node scripts/check-stroke-log.mjs`（同样需要 Playwright 和浏览器路径）检查开关藏得住、录出来的记录对、文件落在视频旁边。
+
 ## English summary
 
 A shared painting canvas between you and the agent. The panel hosts a custom
