@@ -100,7 +100,7 @@ export async function run() {
       if (!match) continue
       for (const op of JSON.parse(match[1]).ops) {
         sent.push(op)
-        if (['stroke', 'undo', 'redo', 'layer'].includes(op.type)) ops.push(op)
+        if (['stroke', 'undo', 'redo', 'layer', 'erase'].includes(op.type)) ops.push(op)
       }
     }
     return { text: result.text, image: result.image, images: result.images, ops, sent }
@@ -313,6 +313,32 @@ export async function run() {
   g.check(/there is no layer 9/.test(lost.text) && /line 1: RangeError: more than 4 see/.test(greedy.text)
     && /select: The selection must enclose an area/.test(flat.text) && /say which one with layer/.test(unnamed.text),
     'a bad step stops the script before anything is painted', [lost.text, greedy.text, flat.text, unnamed.text].map((t) => t.slice(0, 60)).join(' | '))
+
+  // A part is fixed by rubbing it out and repainting it, as one undo step.
+  const fixed = await call('canvas_script', { layer: 2, see: 'none', code: 'erase(arc(300, 300, 40, 30))\nfillEllipse(300, 300, 20, 15, { color: "#aa3344" })\nerase("100,100 200,100 150,180")' })
+  const rubbed = fixed.ops.filter((op) => op.type === 'erase')
+  g.check(rubbed.length === 2 && rubbed[0].layerId === 2 && rubbed[0].points.length > 8 && rubbed[1].points.length === 3
+    && fixed.ops.findIndex((op) => op.type === 'erase') < fixed.ops.findIndex((op) => op.type === 'stroke')
+    && !rubbed[0].joinsPrevious && rubbed[1].joinsPrevious && /2 erased/.test(fixed.text),
+    'erase rubs out a shape on the layer being painted, in the script\'s undo step', fixed.text)
+  // The eraser is also a tool a stroke can hold: a line rubs a band, a filled shape its inside.
+  const wiped = await call('canvas_draw', { layer: 2, see: 'none', strokes: [
+    { tool: 'erase', path: '100,100 200,100', size: 24 },
+    { tool: 'erase', fill: true, path: '260,270 340,270 340,330 260,330' },
+    { path: '100,100 200,100', color: '#112233' }] })
+  const wipes = wiped.ops.filter((op) => op.type === 'erase')
+  g.check(wipes.length === 2 && wipes[0].line === true && wipes[0].size === 24 && wipes[0].points.length >= 2
+    && !wipes[1].line && wipes[1].points.length === 4 && wipes.every((op) => op.layerId === 2)
+    && !wipes[0].joinsPrevious && wipes[1].joinsPrevious && wiped.ops.at(-1).joinsPrevious
+    && /1 brush stroke\(s\) and 2 erased/.test(wiped.text),
+    'tool: "erase" rubs out along a line or a whole shape, in the call\'s undo step', wiped.text + JSON.stringify(wipes).slice(0, 200))
+  // Its own layer edits do not cost the model another look.
+  await tools.get('canvas_glance') && await call('canvas_glance', {}).catch(() => {})
+  const edited = await call('canvas_layers', { edits: [{ action: 'rename', layer: 1, name: 'paper' }] })
+  await request('/mpx/canvas/push', 'POST', { sessionId: 'check', png: PIXEL, meta: { canvas: { width: 680, height: 572 },
+    layers: { active: 3, items: [1, 2, 3].map((id) => ({ id, name: id === 1 ? 'paper' : 'L' + id, visible: true, locked: false, opacity: 1, mix: 'push' })) } } })
+  const straight = await call('canvas_draw', { layer: 1, see: 'none', strokes: [{ path: '10,10 50,50' }] }).catch((error) => ({ text: String(error) }))
+  g.check(/Applied 1 brush/.test(straight.text), 'painting right after its own layer edit needs no new look', (edited.text + ' | ' + straight.text).slice(0, 200))
 
   streamRes.emit('close')
   return g.results

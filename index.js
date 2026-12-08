@@ -183,7 +183,7 @@ const CANVAS_PROMPT = [
   'The user has a pigment-mixing painting canvas: the 肥鱼画室 panel in the right sidebar. You can see it and paint on it through the same pigment pipeline the user paints with.',
   'Look at three prices: `canvas_glance` (the whole canvas as a thumbnail — placement and big shapes), `canvas_zoom` (one rectangle in canvas fractions, enlarged — a detail for the price of the crop), `canvas_look` (full size plus brush, palette and colours — when colour or an exact edge matters, or before advising on the painting). `canvas_state` gives the same facts without a picture and is not a look.',
   'You cannot paint blind: painting is refused until you have looked at the whole canvas this session, and again if the canvas has changed since that look (the user painted, undid, cleared, or the panel reloaded). After a refusal, look (a glance is enough), then paint — never retry it unchanged. Your own strokes and a confirmed clear let you continue painting directly. When to look after that is your call: a paint call replies with a glance of the result unless you say otherwise, so never call `canvas_glance` right after one; pass `see` an area ("0.2,0.3 0.45,0.55") for that part enlarged, or "none" when more strokes follow before there is anything to judge.',
-  '`canvas_script` paints from a short script you write: `stroke(points, options)` per stroke, up to 60 a script, for anything regular or repeated, and it is the only way to paint circles, ellipses, arcs and polygons (`fillEllipse`, `arc`, `fill`). A script also orders its own steps, which saves whole calls: `layer(id)` / `addLayer(name)` for where the next strokes go, `select(shape)` / `deselect()` to keep them inside an outline, and at the end `see()` / `see(x1, y1, x2, y2)` for the pictures you want back. Same guard; the strokes of one script are one undo step.',
+  '`canvas_script` paints from a short script you write: `stroke(points, options)` per stroke, up to 60 a script, for anything regular or repeated, and it is the only way to paint circles, ellipses, arcs and polygons (`fillEllipse`, `arc`, `fill`). A script also orders its own steps, which saves whole calls: `layer(id)` / `addLayer(name)` for where the next strokes go, `select(shape)` / `deselect()` to keep them inside an outline, `erase(shape)` to rub out part of the layer being painted, and at the end `see()` / `see(x1, y1, x2, y2)` for the pictures you want back. Same guard; the strokes of one script are one undo step. To change one part of what you painted (a mouth, one eye), `erase` its shape and repaint just that part; undo is for taking back the whole call.',
   '`canvas_draw` paints strokes written as path strings ("0.36,0.60 0.37,0.65"; "… q cx,cy x,y" is one arc), fills a closed path, tapers, smudges, and carries undo/redo/clear. Coordinates are canvas pixels, or fractions of the canvas when every value is in 0-1. About eight strokes a call: a long call that gets mangled costs the whole batch. Out-of-range values are clamped and the reply lists them; an unknown field refuses the call.',
   `Strokes and Clear go to the layer you name: with more than one layer, \`canvas_draw\` and \`canvas_script\` need \`layer\` (its id), and that layer must be visible and unlocked; looks show the visible composite. At most ${LAYER_LIMIT} layers. \`canvas_layers\` (the "layers" group) edits them as the user can: give a part its own layer only if it may change alone, never one per stroke.`,
   'Brush widths catch people out: a line comes out about 1.5-2x the size wide on every brush except flat (about 1x across its narrow side), and a watercolor lays down roughly half the pigment.',
@@ -2104,7 +2104,7 @@ export function apply(ctx) {
           },
                 spacing: { type: 'number', description: 'Stamp spacing 1-100 percent of the brush size, clamped; 1 with a small size is the pencil setting.' },
                 brushType: { type: 'string', description: 'watercolor bleeds and pools (a line ~1.9x size wide, about half the pigment lands); circle is solid and opaque (~1.8x size, full colour at any size); soft is the same clean shape with a blurred rim (~1.6x size); flat paints blocks (~1x size across its narrow side), or a pencil line at a small size with spacing 1 and strength 75-90; dry gives split, forking bristles (~1.5x size); splatter gives dots with no solid core (~1.7x size). Defaults to the current brush; canvas_brushes paints the swatch sheet.' },
-                tool: { type: 'string', enum: ['brush', 'smudge'], description: 'brush paints (default); smudge moves existing pigment like a fingertip for blending colours or pulling streaks. A soft brush can paint a soft edge directly.' },
+                tool: { type: 'string', enum: ['brush', 'smudge', 'erase'], description: 'brush paints (default); smudge moves existing pigment like a fingertip for blending colours or pulling streaks; erase rubs the layer out along the path, a band exactly `size` wide, or with fill: true the whole inside of the path, so the layers below or the paper show again. A soft brush can paint a soft edge directly.' },
               },
             },
           },
@@ -2419,6 +2419,13 @@ export function apply(ctx) {
           const stroke = { ...input }
           const { points, clip, contour } = planFor(stroke)
           if (!points.length) return []
+          // The eraser takes the same shapes a brush does: a filled shape rubs out its
+          // inside, a line rubs out a band exactly `size` wide (the brush size if none).
+          if (stroke?.tool === 'erase') {
+            return [contour
+              ? { type: 'erase', points: contour }
+              : { type: 'erase', line: true, points, size: boundedNumber(stroke?.size, 0.5, 600, 'size') }]
+          }
           const taper = ['in', 'out', 'both'].includes(stroke?.taper) ? stroke.taper : undefined
           const fillOp = {
             type: 'stroke',
@@ -2457,6 +2464,7 @@ export function apply(ctx) {
         let painted = 0
         let smudges = 0
         let added = 0
+        let erased = 0
         /** Paint on the layer the call named: checked once, at the first step that needs it. */
         const settleTarget = () => {
           if (targetChecked) return ''
@@ -2472,7 +2480,8 @@ export function apply(ctx) {
             if (problem) return { text: problem }
             const parts = opsFor(step.stroke)
             if (!parts.length) continue
-            if (parts[0].tool === 'smudge') smudges += 1
+            if (parts[0].type === 'erase') erased += 1
+            else if (parts[0].tool === 'smudge') smudges += 1
             else painted += 1
             // One call is one undo step: every stroke after the first joins its step, so an
             // undo takes back what the call painted, the unit the model thinks and corrects in.
@@ -2481,6 +2490,20 @@ export function apply(ctx) {
               joins = true
               strokeOps += 1
             }
+          } else if (step.erase) {
+            const problem = settleTarget()
+            if (problem) return { text: problem }
+            let outline
+            try {
+              outline = step.erase.polygon ?? closedOutline(step.erase.path, (coords) => coords)
+            } catch (error) {
+              return { text: 'Nothing done, erase: ' + error.message }
+            }
+            // Part of the same undo step as the strokes around it.
+            ops.push({ type: 'erase', points: outline, layerId: target, ...(joins ? { joinsPrevious: true } : {}) })
+            joins = true
+            strokeOps += 1
+            erased += 1
           } else if (step.layer !== undefined) {
             const found = layerItems.find((item) => item?.id === step.layer)
             if (!found) return { text: `Nothing done: there is no layer ${step.layer}.\n${describeLayers(layerState ?? {})}` }
@@ -2543,6 +2566,7 @@ export function apply(ctx) {
         const parts = []
         if (painted) parts.push(`${painted} brush stroke(s)`)
         if (smudges) parts.push(`${smudges} smudge stroke(s)`)
+        if (erased) parts.push(`${erased} erased`)
         if (added) parts.push(`${added} new layer(s)`)
         const tail = acked ? 'The canvas is updated.' : 'Still painting; call canvas_glance in a moment for the result.'
         // Every clamp that happened along the way, including the ones counted while a
@@ -2570,7 +2594,7 @@ export function apply(ctx) {
 
     scope.tools.register({
       name: 'canvas_script',
-      description: `Paint by writing code: a short synchronous JavaScript script computes the paths and calls stroke(points, options) for each stroke. Best for anything regular or repeated (hatching, grass, hair, strokes that fade with distance, curves from a formula), and the only way to paint a circle, ellipse, arc or polygon: fillEllipse(340, 200, 60, 60, { color: "#d33" }) fills a disc, stroke(arc(340, 200, 60, 60), { size: 3 }) draws its ring, fill([[100, 300], [220, 300], [160, 200]], { color: "#283" }) fills a triangle. A script also orders its own steps, so one call can do what took several: layer(id) or addLayer(name) say where the strokes after it go, select(shape) and deselect() keep them inside an outline, and see() or see(x1, y1, x2, y2), written last, chooses the pictures of the result that come back, at most ${SCRIPT_VIEW_LIMIT} per script. A script cannot act on a picture, so to look and then decide, end the script there. The strokes of a script are one undo step and need a look first, like canvas_draw. At most ${SCRIPT_STROKE_LIMIT} strokes per script, each painted as real pigment at about half a second. Nothing is painted if the script throws or a step cannot be done; the reply names the line or the step.`,
+      description: `Paint by writing code: a short synchronous JavaScript script computes the paths and calls stroke(points, options) for each stroke. Best for anything regular or repeated (hatching, grass, hair, strokes that fade with distance, curves from a formula), and the only way to paint a circle, ellipse, arc or polygon: fillEllipse(340, 200, 60, 60, { color: "#d33" }) fills a disc, stroke(arc(340, 200, 60, 60), { size: 3 }) draws its ring, fill([[100, 300], [220, 300], [160, 200]], { color: "#283" }) fills a triangle. A script also orders its own steps, so one call can do what took several: layer(id) or addLayer(name) say where the strokes after it go, select(shape) and deselect() keep them inside an outline, erase(shape) rubs out that part of the layer being painted (the way to fix one part without undoing and repainting the rest), and see() or see(x1, y1, x2, y2), written last, chooses the pictures of the result that come back, at most ${SCRIPT_VIEW_LIMIT} per script. A script cannot act on a picture, so to look and then decide, end the script there. The strokes of a script are one undo step and need a look first, like canvas_draw. At most ${SCRIPT_STROKE_LIMIT} strokes per script, each painted as real pigment at about half a second. Nothing is painted if the script throws or a step cannot be done; the reply names the line or the step.`,
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -2580,7 +2604,7 @@ export function apply(ctx) {
           layer: { type: 'integer', description: 'The layer the script starts on, by id (canvas_state and every canvas_layers reply list them). With more than one layer, give this or call layer(id) in the script before the first stroke.' },
           code: {
             type: 'string',
-            description: 'The script. Globals: canvas {width, height} in pixels; brush {type, size, strength, wetness, color}, the panel settings now; stroke(points, options) with points [[x, y] or [x, y, pressure 0-1], …] in canvas pixels, painted exactly as given (no smoothing), and options any of color, size, strength, wetness, spacing, brushType, tool, usePressure, pressureCurve, drip, dripAmount with the meanings they have in canvas_draw; print(…) to send values back. Path helpers return points, to pass to stroke: smooth(points) rounds a polyline into a curve (a three-point path is a sharp V without it); taper(points, "in"|"out"|"both") adds a pressure ramp; arc(cx, cy, rx, ry, fromDeg, toDeg) is an ellipse outline or part of one; path("x,y q x,y x,y") samples a curved path string; wobble(points, pixels) adds a hand tremor; mirror(points, "x"|"y") reflects about the canvas centre line. Fills paint at once, their brush sized to the shape, so their options take no size: fill(polygonOrPathString, options), fillEllipse(cx, cy, rx, ry, options), plus outline {color, size} for a line on the edge. Steps, all in canvas pixels, taking effect for what follows them: layer(id) paints on that layer; addLayer(name) adds one above the layer being painted and paints on it; select(polygonOrPathString, jitterPixels = 1) keeps strokes inside that outline until deselect() (a selection left on stays after the script); see() sends back the whole canvas as a thumbnail and see(x1, y1, x2, y2) that rectangle enlarged; they go at the end of the script, after the last stroke, and may be repeated for several areas. Standard JavaScript (Math, loops, functions) is available. The script itself cannot read the canvas: the pictures come back to you with the reply.',
+            description: 'The script. Globals: canvas {width, height} in pixels; brush {type, size, strength, wetness, color}, the panel settings now; stroke(points, options) with points [[x, y] or [x, y, pressure 0-1], …] in canvas pixels, painted exactly as given (no smoothing), and options any of color, size, strength, wetness, spacing, brushType, tool, usePressure, pressureCurve, drip, dripAmount with the meanings they have in canvas_draw; print(…) to send values back. Path helpers return points, to pass to stroke: smooth(points) rounds a polyline into a curve (a three-point path is a sharp V without it); taper(points, "in"|"out"|"both") adds a pressure ramp; arc(cx, cy, rx, ry, fromDeg, toDeg) is an ellipse outline or part of one; path("x,y q x,y x,y") samples a curved path string; wobble(points, pixels) adds a hand tremor; mirror(points, "x"|"y") reflects about the canvas centre line. Fills paint at once, their brush sized to the shape, so their options take no size: fill(polygonOrPathString, options), fillEllipse(cx, cy, rx, ry, options), plus outline {color, size} for a line on the edge. Steps, all in canvas pixels, taking effect for what follows them: layer(id) paints on that layer; addLayer(name) adds one above the layer being painted and paints on it; select(polygonOrPathString, jitterPixels = 1) keeps everything painted after it, fills included, inside that outline until deselect() (a selection left on stays after the script); erase(polygonOrPathString) makes that shape transparent on the layer being painted, so what lies below shows again (erase(arc(cx, cy, rx, ry)) for an ellipse), and only on that layer; see() sends back the whole canvas as a thumbnail and see(x1, y1, x2, y2) that rectangle enlarged; they go at the end of the script, after the last stroke, and may be repeated for several areas. Standard JavaScript (Math, loops, functions) is available. The script itself cannot read the canvas: the pictures come back to you with the reply.',
           },
         },
       },
@@ -2607,7 +2631,7 @@ export function apply(ctx) {
           return { text: `Nothing painted, the script failed at ${error.message}` }
         }
         const printed = script.printed ? `\nPrinted:\n${script.printed.trimEnd()}` : ''
-        if (!script.steps.length) return { text: `Nothing done: the script ran but asked for nothing (no stroke, fill, layer, select or see).${printed}` }
+        if (!script.steps.length) return { text: `Nothing done: the script ran but asked for nothing (no stroke, fill, erase, layer, select or see).${printed}` }
         // A script owns its paths: pixels as written, no corner rounding. A fill is a
         // shape rather than a path, and is wound exactly as canvas_draw winds one.
         const steps = script.steps.map((step) => (!step.stroke ? step : { stroke: step.stroke.points
@@ -2696,9 +2720,16 @@ export function apply(ctx) {
           }
           ops.push(op)
         }
+        // Its own edits are a change it knows about, like its own strokes: a look that
+        // was current before them stays current, so it can paint straight after.
+        const lookedAtThis = lastSeen.get(sessionId) !== undefined && lastSeen.get(sessionId) === stampOf(snapshots.get(sessionId))
         const receipt = await dispatchAndWait(sessionId, ops)
         if (receipt === null) return { text: CARD_TEXT.notOpen }
         if (!receipt) return { text: 'The panel has not confirmed the layer edits yet. Check canvas_state in a moment before relying on them.' }
+        if (lookedAtThis) {
+          lastSeen.set(sessionId, stampOf(snapshots.get(sessionId)))
+          ownDrawAt.set(sessionId, Date.now())
+        }
         const after = snapshots.get(sessionId)?.meta?.layers
         const lines = receipt.layers.map((result, index) => {
           const what = `${index + 1}. ${result.action}`

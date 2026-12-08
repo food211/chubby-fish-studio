@@ -11509,7 +11509,11 @@ function __mpxRefreshLayerHistoryTip(paint) {
     const state = __mpxLayerState(paint);
     __mpxCaptureLayer(paint);
     if (state.step === state.frames.length - 1 && state.step >= 0) {
-        state.frames[state.step] = __mpxLayerFrame(paint, state, state.frames[state.step]);
+        const stale = state.frames[state.step];
+        state.frames[state.step] = __mpxLayerFrame(paint, state, stale);
+        // Still the agent's step, only re-captured: without this a script that moves to
+        // another layer would start a new undo step there.
+        if (__mpxLastAgentStep === stale) __mpxLastAgentStep = state.frames[state.step];
     }
 }
 
@@ -12250,6 +12254,193 @@ async function __mpxImportProject(project) {
 }
 
 
+// Erasing. One base (begin, apply, end) rubs pixels out of the active layer; the agent's
+// erase op, a script's erase() and the panel's eraser button all go through it.
+//
+// A layer is straight RGBA, so erasing only lowers alpha: what lies below, or the paper,
+// shows through. A shape is a closed outline, or a path with a width (a dragged eraser);
+// its antialiased coverage is how much alpha goes, so the edge is as smooth as a brush's.
+// A selection, when one is set, limits it like any stroke.
+
+// A closed outline as { outline: [[x, y], …] }, or a line as { path: [[x, y], …], size },
+// in canvas pixels; a line with no size is as wide as the brush.
+function __mpxEraseBegin() {
+    const paint = __mpxPainter();
+    if (!paint || isDrawing || __mpxAgentPainting || !__mpxCanPaint()) return null;
+    const state = __mpxLayerState(paint);
+    __mpxRefreshLayerHistoryTip(paint);
+    const layer = state.layers.find(item => item.id === state.active);
+    const { width, height } = paint.canvas;
+    return {
+        paint, state, layer, width, height,
+        // Worked on as a copy: history tiles point into the buffer the layer holds now.
+        pixels: layer.pixels ? new Uint8Array(layer.pixels) : null,
+        selection: __mpxMask && layer.pixels
+            ? __mpxRasterOutline(__mpxMask.map(([x, y]) => [x * width, y * height]), width, height)
+                .getContext('2d').getImageData(0, 0, width, height).data
+            : null,
+        erased: 0,
+    };
+}
+
+function __mpxEraseApply(work, shape) {
+    if (!work.pixels) return 0;
+    const points = shape.outline || shape.path;
+    if (!Array.isArray(points) || !points.length) return 0;
+    const wide = Math.max(1, Number(shape.size) || brushSize);
+    const reach = shape.outline ? 1 : wide / 2 + 1;
+    const x0 = Math.max(0, Math.floor(Math.min(...points.map(p => p[0])) - reach));
+    const y0 = Math.max(0, Math.floor(Math.min(...points.map(p => p[1])) - reach));
+    const x1 = Math.min(work.width, Math.ceil(Math.max(...points.map(p => p[0])) + reach));
+    const y1 = Math.min(work.height, Math.ceil(Math.max(...points.map(p => p[1])) + reach));
+    if (x1 <= x0 || y1 <= y0) return 0;
+    const raster = document.createElement('canvas');
+    raster.width = x1 - x0;
+    raster.height = y1 - y0;
+    const ctx = raster.getContext('2d');
+    ctx.translate(-x0, -y0);
+    ctx.beginPath();
+    ctx.moveTo(points[0][0], points[0][1]);
+    for (let i = 1; i < points.length; i++) ctx.lineTo(points[i][0], points[i][1]);
+    if (shape.outline) {
+        ctx.closePath();
+        ctx.fill('evenodd');
+    } else {
+        // A single point is a dab: a zero-length line with round caps.
+        if (points.length === 1) ctx.lineTo(points[0][0], points[0][1]);
+        ctx.lineWidth = wide;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.stroke();
+    }
+    const cover = ctx.getImageData(0, 0, raster.width, raster.height).data;
+    const { pixels, selection, width } = work;
+    let changed = 0;
+    for (let y = 0; y < raster.height; y++) {
+        for (let x = 0; x < raster.width; x++) {
+            let amount = cover[(y * raster.width + x) * 4 + 3];
+            if (!amount) continue;
+            const at = ((y0 + y) * width + x0 + x) * 4;
+            if (selection) amount = Math.round(amount * selection[at + 3] / 255);
+            const alpha = pixels[at + 3];
+            if (!amount || !alpha) continue;
+            const left = Math.round(alpha * (255 - amount) / 255);
+            pixels[at + 3] = left;
+            if (!left) pixels[at] = pixels[at + 1] = pixels[at + 2] = 0;
+            changed += 1;
+        }
+    }
+    if (!changed) return 0;
+    if (!work.erased) {
+        // Wet paint and run-off under an eraser would flow back over what was rubbed out.
+        work.paint.clearWetHeatmap();
+        work.paint.clearDepositHeatmap();
+        if (work.paint._dripParticles) work.paint._dripParticles.length = 0;
+    }
+    work.erased += changed;
+    work.paint.writeFromPixels(pixels, work.width, work.height);
+    work.paint.flush();
+    return changed;
+}
+
+// Returns how many pixels changed; nothing changed means no undo step.
+function __mpxEraseEnd(work, joinsPrevious) {
+    if (!work.erased) return 0;
+    work.layer.pixels = work.pixels;
+    work.state.generation = (work.state.generation || 0) + 1;
+    __mpxFoldInto = joinsPrevious ? __mpxLastAgentStep : null;
+    work.paint.pushHistoryFrame();
+    updateHistoryButtons();
+    saveCanvasToStorage();
+    return work.erased;
+}
+
+// The agent's erase: one shape, one undo step or part of its previous one.
+function __mpxErase(shape, options) {
+    const work = __mpxEraseBegin();
+    if (!work) return { ok: false, reason: 'layer-unavailable' };
+    __mpxEraseApply(work, shape);
+    const erased = __mpxEraseEnd(work, Boolean(options && options.joinsPrevious === true));
+    if (erased) __mpxLastAgentStep = __mpxHistoryTip(work.paint);
+    return { ok: true, erased };
+}
+
+// The panel's eraser: a tool button beside smudge. While it is on, a drag on the canvas
+// rubs out along the pointer at the current brush size, as one undo step per drag.
+let __mpxEraserOn = false;
+let __mpxEraserDrag = null;
+const __mpxEraserButton = (() => {
+    const smudge = document.getElementById('smudgeBtn');
+    if (!smudge) throw new Error('Eraser: the tool row is missing');
+    const button = document.createElement('button');
+    button.id = 'mpxEraserBtn';
+    button.className = 'tool-btn';
+    button.type = 'button';
+    button.title = I18N.getLang() === 'zh' ? '橡皮：擦掉当前图层' : 'Eraser: rub out the active layer';
+    // Bootstrap Icons "eraser-fill" (MIT, see docs/CREDITS.md)
+    button.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 16 16" fill="white"><path d="M8.086 2.207a2 2 0 0 1 2.828 0l3.879 3.879a2 2 0 0 1 0 2.828l-5.5 5.5A2 2 0 0 1 7.879 15H5.12a2 2 0 0 1-1.414-.586l-2.5-2.5a2 2 0 0 1 0-2.828zm.66 11.34L3.453 8.254 1.914 9.793a1 1 0 0 0 0 1.414l2.5 2.5a1 1 0 0 0 .707.293H7.88a1 1 0 0 0 .707-.293z"/></svg>';
+    smudge.after(button);
+    button.addEventListener('click', () => __mpxSetEraser(!__mpxEraserOn));
+    // Picking any other tool puts the eraser down.
+    for (const id of ['brushBtn', 'smudgeBtn', 'eyedropperBtn', 'rectSelectBtn']) {
+        const other = document.getElementById(id);
+        if (other) other.addEventListener('click', () => __mpxSetEraser(false));
+    }
+    return button;
+})();
+
+function __mpxSetEraser(on) {
+    __mpxEraserOn = Boolean(on);
+    __mpxEraserButton.classList.toggle('active', __mpxEraserOn);
+    if (__mpxEraserOn) {
+        document.getElementById('brushBtn').classList.remove('active');
+        document.getElementById('smudgeBtn').classList.remove('active');
+    } else {
+        syncToolModeButtons();
+    }
+}
+
+function __mpxEraserPoint(event) {
+    const rect = mixCanvas.getBoundingClientRect();
+    return [(event.clientX - rect.left) * (mixCanvas.width / rect.width),
+        (event.clientY - rect.top) * (mixCanvas.height / rect.height)];
+}
+
+// Capture phase on the canvas itself: these run before the app's own brush handlers,
+// which must not also paint while the eraser is held.
+mixCanvas.addEventListener('pointerdown', (event) => {
+    if (!__mpxEraserOn || event.button !== 0) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (__mpxEraserDrag) return;
+    const work = __mpxEraseBegin();
+    if (!work) return;
+    const at = __mpxEraserPoint(event);
+    __mpxEraserDrag = { work, pointer: event.pointerId, last: at };
+    try { mixCanvas.setPointerCapture(event.pointerId); } catch (_error) {}
+    __mpxEraseApply(work, { path: [at], size: brushSize });
+}, true);
+mixCanvas.addEventListener('pointermove', (event) => {
+    const drag = __mpxEraserDrag;
+    if (!drag || event.pointerId !== drag.pointer) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const at = __mpxEraserPoint(event);
+    __mpxEraseApply(drag.work, { path: [drag.last, at], size: brushSize });
+    drag.last = at;
+}, true);
+for (const type of ['pointerup', 'pointercancel']) {
+    mixCanvas.addEventListener(type, (event) => {
+        const drag = __mpxEraserDrag;
+        if (!drag || event.pointerId !== drag.pointer) return;
+        event.stopImmediatePropagation();
+        __mpxEraserDrag = null;
+        try { mixCanvas.releasePointerCapture(event.pointerId); } catch (_error) {}
+        __mpxEraseEnd(drag.work, false);
+    }, true);
+}
+
+
 
 // ===================== DSH integration surface =====================
 // Appended to js/app.js; everything here shares its scope.
@@ -12266,7 +12457,7 @@ function __mpxState() {
         layers: __mpxLayerInfo(),
         mask: __mpxMask,
         engine: currentEngine,
-        tool: isRectSelectMode ? 'rectSelect' : (isEyedropperMode ? 'eyedropper' : currentTool),
+        tool: __mpxEraserOn ? 'eraser' : isRectSelectMode ? 'rectSelect' : (isEyedropperMode ? 'eyedropper' : currentTool),
         brush: {
             type: currentBrush.type,
             size: brushSize,
@@ -12938,6 +13129,8 @@ return {
     stroke: __mpxStroke,
     sample: __mpxSample,
     clearCanvas: __mpxClearCanvas,
+    erase: __mpxErase,
+    setEraser: __mpxSetEraser,
     undo: function () { try { undo(); } catch (_error) {} },
     redo: function () { try { redo(); } catch (_error) {} },
     bounds: __mpxBounds,
@@ -13318,7 +13511,7 @@ return {
             if (op.type === 'mask') {
               controller.api.setMask(op.mask);
               controller.maskRelease.hidden = !op.mask;
-            } else if ((op.type === 'stroke' || op.type === 'clear') &&
+            } else if ((op.type === 'stroke' || op.type === 'clear' || op.type === 'erase') &&
                 (layerUnavailable || (op.layerId != null && op.layerId !== controller.api.state().layers?.active))) {
               layerUnavailable = true;
             } else if (op.type === 'stroke') {
@@ -13329,6 +13522,11 @@ return {
               // time to retire the finished frame: pushing two frames in one task
               // occasionally lost one, and back-to-back strokes looked like one smear.
               await new Promise((resolve) => window.setTimeout(resolve, STROKE_GAP_MS));
+            } else if (op.type === 'erase') {
+              // A closed outline, or a line with a width: see eraser-runtime.js.
+              const result = controller.api.erase(op.line ? { path: op.points || [], size: op.size } : { outline: op.points || [] }, op);
+              if (result && result.ok) { if (result.erased) { applied += 1; agentMutated = true; } }
+              else layerUnavailable = true;
             } else if (op.type === 'undo') {
               controller.api.undo();
               applied += 1;

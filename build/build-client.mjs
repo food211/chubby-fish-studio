@@ -273,7 +273,7 @@ function __mpxState() {
         layers: __mpxLayerInfo(),
         mask: __mpxMask,
         engine: currentEngine,
-        tool: isRectSelectMode ? 'rectSelect' : (isEyedropperMode ? 'eyedropper' : currentTool),
+        tool: __mpxEraserOn ? 'eraser' : isRectSelectMode ? 'rectSelect' : (isEyedropperMode ? 'eyedropper' : currentTool),
         brush: {
             type: currentBrush.type,
             size: brushSize,
@@ -945,6 +945,8 @@ return {
     stroke: __mpxStroke,
     sample: __mpxSample,
     clearCanvas: __mpxClearCanvas,
+    erase: __mpxErase,
+    setEraser: __mpxSetEraser,
     undo: function () { try { undo(); } catch (_error) {} },
     redo: function () { try { redo(); } catch (_error) {} },
     bounds: __mpxBounds,
@@ -1027,6 +1029,7 @@ vendor = replaceOnce(vendor, '    painter.writeFromPixels(newPixels, newCanvasW,
 vendor = 'let painter = null;\n' + vendor
 vendor += '\n' + readFileSync(join(HERE, 'mask-runtime.js'), 'utf8') + '\n'
 vendor += '\n' + readFileSync(join(HERE, 'layers-runtime.js'), 'utf8').replace('__MPX_LAYER_LIMIT__', String(LAYER_LIMIT)) + '\n'
+vendor += '\n' + readFileSync(join(HERE, 'eraser-runtime.js'), 'utf8') + '\n'
 vendor += API_TAIL
 
 // ------------------------------------------------------------------ css

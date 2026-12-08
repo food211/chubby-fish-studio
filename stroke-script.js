@@ -60,7 +60,7 @@ function lineOf(error) {
  * @param {string} code - the script.
  * @param {{ canvas: { width: number, height: number }, brush: object }} env - what the script may read.
  * @returns {{ steps: object[], strokes: object[], printed: string }} what the script asked
- *   for, in order: each step is `{ stroke }`, `{ layer }`, `{ addLayer }`, `{ select }` or `{ see }`.
+ *   for, in order: each step is `{ stroke }`, `{ erase }`, `{ layer }`, `{ addLayer }`, `{ select }` or `{ see }`.
  */
 export function runStrokeScript(code, env) {
   if (typeof code !== 'string' || !code.trim()) throw new StrokeScriptError('the script is empty')
@@ -69,6 +69,7 @@ export function runStrokeScript(code, env) {
   // on and the selection to paint inside, and at the end the views to send back.
   const steps = []
   let views = 0
+  let erases = 0
   let pointCount = 0
   let printed = ''
 
@@ -203,6 +204,25 @@ export function runStrokeScript(code, env) {
     fillEllipse(cx, cy, rx, ry, options = {}) {
       numbers([cx, cy, rx, ry], 'fillEllipse(cx, cy, rx, ry, options)')
       return pushFill({ ellipse: [cx, cy, Math.abs(rx), Math.abs(ry)] }, 4, options, 'fillEllipse')
+    },
+    /**
+     * Rub out the layer being painted inside a closed shape: polygon vertices or a path
+     * string. Counts as a stroke toward the script's limit.
+     */
+    erase(shape) {
+      afterSee('erase')
+      if (strokes.length + erases >= SCRIPT_STROKE_LIMIT) {
+        throw new RangeError(`more than ${SCRIPT_STROKE_LIMIT} strokes in one script; paint this part, look, then run the next part`)
+      }
+      if (typeof shape === 'string') {
+        if (!parsePath(shape, true).points.length) throw new TypeError('erase(shape): no points could be read from the path string')
+        steps.push({ erase: { path: shape } })
+      } else {
+        const polygon = pathOf(shape, 'erase').map(([x, y]) => [x, y])
+        if (polygon.length < 3) throw new TypeError('erase(shape): a polygon needs at least three vertices')
+        steps.push({ erase: { polygon } })
+      }
+      erases += 1
     },
     /** Paint the strokes that follow on this layer. */
     layer(id) {

@@ -216,7 +216,11 @@ function __mpxRefreshLayerHistoryTip(paint) {
     const state = __mpxLayerState(paint);
     __mpxCaptureLayer(paint);
     if (state.step === state.frames.length - 1 && state.step >= 0) {
-        state.frames[state.step] = __mpxLayerFrame(paint, state, state.frames[state.step]);
+        const stale = state.frames[state.step];
+        state.frames[state.step] = __mpxLayerFrame(paint, state, stale);
+        // Still the agent's step, only re-captured: without this a script that moves to
+        // another layer would start a new undo step there.
+        if (__mpxLastAgentStep === stale) __mpxLastAgentStep = state.frames[state.step];
     }
 }
 
