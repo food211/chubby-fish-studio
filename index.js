@@ -59,7 +59,7 @@ const clampIntoRange = (value, low, high) => (Number.isFinite(value) ? Math.min(
 import { createHash, randomUUID } from 'node:crypto'
 import { polygonFill } from './polygon-fill.js'
 import { applyTaper, ellipseFill, ellipsePath, smoothPoints, wobble } from './stroke-shapes.js'
-import { SCRIPT_STROKE_LIMIT, SCRIPT_VIEW_LIMIT, StrokeScriptError, runStrokeScript } from './stroke-script.js'
+import { SCRIPT_STROKE_LIMIT, SCRIPT_VIEW_LIMIT, StrokeScriptError, readView, runStrokeScript } from './stroke-script.js'
 import { closedOutline, parsePath } from './outline-path.js'
 import { LAYER_LIMIT, createLayerStore, isLayerHash, manifestProblem, namesIn, pictureType } from './layer-store.js'
 import { spawn } from 'node:child_process'
@@ -2072,7 +2072,8 @@ export function apply(ctx) {
             description: 'Instead of strokes. undo takes back your last paint call whole (or the user\'s last stroke or layer edit, whichever came last) and replies with a glance, which counts as your look. clear empties one layer, needs no permission and can be undone. new, for when the user asks to start over, replaces every layer (locked ones too) with one blank layer and releases the selection, as one step undo brings back: the first call only warns; repeat it with confirm: true.',
           },
           layer: { type: 'integer', description: 'The layer to paint on or clear, by id (canvas_state and every canvas_layers reply list them). Required as soon as the canvas has more than one layer; that layer becomes the active one, so no select is needed first.' },
-          see: { type: 'string', description: 'The picture in the reply, saving a separate look: a glance of the whole canvas by default; "x,y x,y" in canvas fractions (as in canvas_zoom) for that area enlarged; "none" when more strokes follow before there is anything to judge.' },
+          see: { type: 'string', description: 'The picture in the reply, saving a separate look: "glance" (default) is the whole canvas as a thumbnail; "content" the same trimmed to what is painted; "x,y x,y" in canvas fractions (as in canvas_zoom) that area enlarged; "none" when more strokes follow before there is anything to judge.' },
+          seeWidth: { type: 'number', description: 'Longest side of that picture in pixels: a thumbnail is 160-640 (default 360), an area 240-1200 (default 640). Ask for the size you would otherwise zoom again for; bigger costs more tokens.' },
           steps: { type: 'number', description: 'With undo or redo: how many steps, 1-20. Defaults to 1.' },
           confirm: { type: 'boolean', description: 'With new: true to go ahead after its warning. Without that warning first, it only warns.' },
           strokes: {
@@ -2243,10 +2244,13 @@ export function apply(ctx) {
         if (refusal) return { text: refusal }
         // Most paint calls are followed by a look, and a look on its own is a whole model
         // step; so the reply carries one unless told otherwise.
-        const see = args?.see === undefined || args.see === null || args.see === '' ? 'glance' : String(args.see).trim()
-        const seeArea = see !== 'glance' && see !== 'none'
-        if (seeArea && see.split(/[\s,;]+/).map(Number).filter(Number.isFinite).length !== 4) {
-          return { text: 'Not painted: see is "glance" (the default), "none", or an area of four canvas fractions such as "0.2,0.3 0.45,0.55".' }
+        let ownView = null
+        if (args?.see !== 'none') {
+          try {
+            ownView = readView(typeof args?.see === 'string' ? args.see.trim() : args?.see, args?.seeWidth)
+          } catch (error) {
+            return { text: `Not painted: see is "none", or ${error.message}.` }
+          }
         }
 
         // What to do, in order. canvas_draw has only strokes; a script may put a layer
@@ -2553,9 +2557,7 @@ export function apply(ctx) {
               return { text: 'Nothing done, select: ' + error.message }
             }
           } else if (step.see) {
-            wanted.push(step.see === 'canvas' ? {} : {
-              area: `${step.see[0] / canvasWidth},${step.see[1] / canvasHeight} ${step.see[2] / canvasWidth},${step.see[3] / canvasHeight}`,
-            })
+            wanted.push(step.see)
           }
         }
         if (strokeOps > 400) {
@@ -2563,7 +2565,7 @@ export function apply(ctx) {
         }
         // A script that chose its own views gets those; otherwise the reply shows the result
         // as see says.
-        if (!wanted.length && see !== 'none') wanted.push(seeArea ? { area: see } : {})
+        if (!wanted.length && ownView) wanted.push(ownView)
 
         let acked = true
         if (ops.length) {
@@ -2574,8 +2576,10 @@ export function apply(ctx) {
         }
         const views = []
         for (const view of acked ? wanted : []) {
-          const shown = view.area ? await zoomReply(sessionId, { area: view.area }) : await glanceReply(sessionId, {})
-          views.push({ ...shown, area: Boolean(view.area) })
+          const shown = view.kind === 'area'
+            ? await zoomReply(sessionId, { area: view.area, maxWidth: view.width })
+            : await glanceReply(sessionId, { scope: view.kind === 'content' ? 'content' : undefined, maxWidth: view.width })
+          views.push({ ...shown, area: view.kind === 'area' })
         }
         // Its own strokes are the one change it is allowed not to look at again; a timed
         // out ack means the picture may not have reached the host yet, so look next time.
@@ -2619,11 +2623,12 @@ export function apply(ctx) {
         additionalProperties: false,
         required: ['code'],
         properties: {
-          see: { type: 'string', description: 'The picture in the reply, saving a separate look: a glance of the whole canvas by default; "x,y x,y" in canvas fractions (as in canvas_zoom) for that area enlarged; "none" when more strokes follow before there is anything to judge. Ignored when the script calls see().' },
+          see: { type: 'string', description: 'The picture in the reply, saving a separate look: "glance" (default) is the whole canvas as a thumbnail; "content" the same trimmed to what is painted; "x,y x,y" in canvas fractions (as in canvas_zoom) that area enlarged; "none" when more strokes follow before there is anything to judge. Ignored when the script calls see().' },
+          seeWidth: { type: 'number', description: 'Longest side of that picture in pixels: a thumbnail is 160-640 (default 360), an area 240-1200 (default 640). Ask for the size you would otherwise zoom again for; bigger costs more tokens.' },
           layer: { type: 'integer', description: 'The layer the script starts on, by id (canvas_state and every canvas_layers reply list them). With more than one layer, give this or call layer(id) in the script before the first stroke.' },
           code: {
             type: 'string',
-            description: 'The script. Globals: canvas {width, height} in pixels; brush {type, size, strength, wetness, color}, the panel settings now; stroke(points, options) with points [[x, y] or [x, y, pressure 0-1], …] in canvas pixels, painted exactly as given (no smoothing), and options any of color, size, strength, wetness, spacing, brushType, tool, usePressure, pressureCurve, drip, dripAmount, smooth, taper with the meanings they have in canvas_draw; print(…) to send values back. Path helpers return points, to pass to stroke: smooth(points) rounds a polyline into a curve (a three-point path is a sharp V without it); taper(points, "in"|"out"|"both") adds a pressure ramp; arc(cx, cy, rx, ry, fromDeg, toDeg) is an ellipse outline or part of one; path("x,y q x,y x,y") samples a curved path string; wobble(points, pixels) adds a hand tremor; mirror(points, "x"|"y") reflects about the canvas centre line. Fills paint at once, their brush sized to the shape, so their options take no size: fill(polygonOrPathString, options), fillEllipse(cx, cy, rx, ry, options), plus outline {color, size} for a line on the edge. Steps, all in canvas pixels, taking effect for what follows them: layer(id) paints on that layer; addLayer(name) adds one above the layer being painted and paints on it; select(polygonOrPathString, jitterPixels = 1) keeps everything painted after it, fills included, inside that outline until deselect() (a selection left on stays after the script); erase(polygonOrPathString) makes that shape transparent on the layer being painted, so what lies below shows again (erase(arc(cx, cy, rx, ry)) for an ellipse), and only on that layer; see() sends back the whole canvas as a thumbnail and see(x1, y1, x2, y2) that rectangle enlarged (or see("0.2,0.3 0.45,0.55") in fractions); they go at the end of the script, after the last stroke, and may be repeated, at most ' + SCRIPT_VIEW_LIMIT + ' a script. Examples: fillEllipse(340, 200, 60, 60, { color: "#d33" }) is a disc, stroke(arc(340, 200, 60, 60), { size: 3 }) its ring. Standard JavaScript (Math, loops, functions); the script cannot read the canvas.',
+            description: 'The script. Globals: canvas {width, height} in pixels; brush {type, size, strength, wetness, color}, the panel settings now; stroke(points, options) with points [[x, y] or [x, y, pressure 0-1], …] in canvas pixels, painted exactly as given (no smoothing), and options any of color, size, strength, wetness, spacing, brushType, tool, usePressure, pressureCurve, drip, dripAmount, smooth, taper with the meanings they have in canvas_draw; print(…) to send values back. Path helpers return points, to pass to stroke: smooth(points) rounds a polyline into a curve (a three-point path is a sharp V without it); taper(points, "in"|"out"|"both") adds a pressure ramp; arc(cx, cy, rx, ry, fromDeg, toDeg) is an ellipse outline or part of one; path("x,y q x,y x,y") samples a curved path string; wobble(points, pixels) adds a hand tremor; mirror(points, "x"|"y") reflects about the canvas centre line. Fills paint at once, their brush sized to the shape, so their options take no size: fill(polygonOrPathString, options), fillEllipse(cx, cy, rx, ry, options), plus outline {color, size} for a line on the edge. Steps, all in canvas pixels, taking effect for what follows them: layer(id) paints on that layer; addLayer(name) adds one above the layer being painted and paints on it; select(polygonOrPathString, jitterPixels = 1) keeps everything painted after it, fills included, inside that outline until deselect() (a selection left on stays after the script); erase(polygonOrPathString) makes that shape transparent on the layer being painted, so what lies below shows again (erase(arc(cx, cy, rx, ry)) for an ellipse), and only on that layer; see() sends back the whole canvas as a thumbnail, see("content") that thumbnail trimmed to what is painted, and see(x1, y1, x2, y2) that rectangle enlarged (or see("0.2,0.3 0.45,0.55") in fractions), each with an optional last argument for the picture width, as seeWidth; they go at the end of the script, after the last stroke, and may be repeated, at most ' + SCRIPT_VIEW_LIMIT + ' a script. Examples: fillEllipse(340, 200, 60, 60, { color: "#d33" }) is a disc, stroke(arc(340, 200, 60, 60), { size: 3 }) its ring. Standard JavaScript (Math, loops, functions); the script cannot read the canvas.',
           },
         },
       },
@@ -2655,7 +2660,7 @@ export function apply(ctx) {
         // shape rather than a path, and is wound exactly as canvas_draw winds one.
         const steps = script.steps.map((step) => (!step.stroke ? step : { stroke: step.stroke.points
           ? { ...step.stroke, unit: 'pixels', smooth: false } : { ...step.stroke, unit: 'pixels' } }))
-        const painted = await drawTool.paint({ steps, layer: args?.layer, see: args?.see }, exec)
+        const painted = await drawTool.paint({ steps, layer: args?.layer, see: args?.see, seeWidth: args?.seeWidth }, exec)
         return { ...painted, text: `${painted.text}${printed}` }
       },
     })

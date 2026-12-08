@@ -266,6 +266,10 @@ export async function run() {
   g.check(Boolean(close.image) && /That area now:\n/.test(close.text) && /<crop>/.test(close.text), 'see: an area returns that crop', close.text.slice(0, 160))
   const badSee = await tools.get('canvas_draw').execute({ see: 'everything', strokes: [{ path: '10,10 50,50' }] }, exec)
   g.check(/Not painted: see is/.test(badSee.text), 'an unreadable see refuses the call', badSee.text)
+  // The picture can be chosen: trimmed to what is painted, and at a size.
+  const trimmed = await call('canvas_draw', { see: 'content', seeWidth: 500, strokes: [{ path: '10,10 50,50' }] })
+  const chosen = await call('canvas_script', { code: 'stroke([[80, 80], [200, 200]])\nsee("content")\nsee(0, 0, 340, 286, 1000)\nsee(480)' })
+  g.check(Boolean(trimmed.image) && /canvas now/.test(trimmed.text) && chosen.images?.length === 3, 'see takes content and a picture width, as a parameter and in a script', trimmed.text.slice(0, 120) + ' / ' + chosen.text.slice(0, 120))
 
   // With several layers, paint names its layer.
   await request('/mpx/canvas/push', 'POST', { sessionId: 'check', png: PIXEL, meta: { canvas: { width: 680, height: 572 },

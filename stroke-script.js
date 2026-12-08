@@ -40,6 +40,29 @@ const STROKE_OPTIONS = ['color', 'size', 'strength', 'wetness', 'spacing', 'brus
  */
 const PATH_OPTIONS = ['smooth', 'taper']
 
+/**
+ * Read which picture of the result is wanted, as the `see` of a paint call and a script's
+ * see() both write it: the whole canvas as a thumbnail, that thumbnail trimmed to what is
+ * painted, or one area enlarged.
+ * @param {unknown} what - "glance" (or nothing), "content", or "x,y x,y" in canvas fractions.
+ * @param {unknown} [width] - longest side of the picture in pixels; each kind has its own range.
+ * @returns {{ kind: 'glance' | 'content' | 'area', area?: string, width?: number }} the view.
+ */
+export function readView(what, width) {
+  const view = {}
+  if (width !== undefined && width !== null) {
+    if (typeof width !== 'number' || !(width > 0)) throw new TypeError('the picture width is a number of pixels')
+    view.width = width
+  }
+  if (what === undefined || what === null || what === '' || what === 'glance') return { kind: 'glance', ...view }
+  if (what === 'content') return { kind: 'content', ...view }
+  const parts = typeof what === 'string' ? what.trim().split(/[\s,;]+/).map(Number) : []
+  if (parts.length !== 4 || !parts.every((value) => Number.isFinite(value) && value >= 0 && value <= 1)) {
+    throw new TypeError('a view is "glance" (the whole canvas), "content" (trimmed to what is painted) or an area of four canvas fractions such as "0.2,0.3 0.45,0.55"')
+  }
+  return { kind: 'area', area: parts.join(','), ...view }
+}
+
 /** A script that could not be run to the end, with the line it stopped on when known. */
 export class StrokeScriptError extends Error {
   /**
@@ -269,20 +292,22 @@ export function runStrokeScript(code, env) {
      * Send back a picture of the finished script: the whole canvas, or the rectangle
      * between two corners enlarged. Written last; several may follow one another.
      */
-    see(...corners) {
-      // The call's own `see` writes an area as fractions in one string; the same is read here.
-      if (corners.length === 1 && typeof corners[0] === 'string') {
-        const parts = corners[0].trim().split(/[\s,;]+/).map(Number)
-        if (parts.length !== 4 || !parts.every((value) => Number.isFinite(value) && value >= 0 && value <= 1)) {
-          throw new TypeError('see("x,y x,y"): two corners as fractions of the canvas, 0-1; or see(x1, y1, x2, y2) in canvas pixels')
-        }
-        corners = [parts[0] * env.canvas.width, parts[1] * env.canvas.height, parts[2] * env.canvas.width, parts[3] * env.canvas.height]
-      }
-      if (corners.length !== 0 && corners.length !== 4) throw new TypeError('see() shows the whole canvas; see(x1, y1, x2, y2) one rectangle of it in canvas pixels, or see("x,y x,y") in fractions')
-      numbers(corners, 'see(x1, y1, x2, y2)')
+    see(...args) {
+      // see(), see("content"), see("0.2,0.3 0.45,0.55") or see(x1, y1, x2, y2) in canvas
+      // pixels; each may end with the width wanted for the picture.
+      const cornered = args.length >= 4
+      if (cornered) numbers(args.slice(0, 4), 'see(x1, y1, x2, y2)')
+      const named = !cornered && typeof args[0] !== 'number' ? 1 : 0
+      const rest = args.slice(cornered ? 4 : named)
+      if (rest.length > 1) throw new TypeError('see(): the whole canvas; see("content"): trimmed to what is painted; see(x1, y1, x2, y2) in canvas pixels or see("x,y x,y") in fractions: one area enlarged. Each may end with a picture width')
+      const { width, height } = env.canvas
+      const what = cornered
+        ? [args[0] / width, args[1] / height, args[2] / width, args[3] / height].map((value) => Math.min(1, Math.max(0, value))).join(',')
+        : (named ? args[0] : undefined)
+      const view = readView(what, rest[0])
       views += 1
       if (views > SCRIPT_VIEW_LIMIT) throw new RangeError(`more than ${SCRIPT_VIEW_LIMIT} see() calls in one script; every picture costs tokens, so keep the ones you will act on`)
-      steps.push({ see: corners.length ? corners : 'canvas' })
+      steps.push({ see: view })
     },
   }
 
