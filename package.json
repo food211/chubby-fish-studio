@@ -34,6 +34,7 @@
     "layer-store.js",
     "stroke-script.js",
     "stroke-shapes.js",
+    "symmetry.js",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",

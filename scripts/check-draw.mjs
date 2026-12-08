@@ -240,6 +240,15 @@ export async function run() {
     && water.ops[1].points.length > 3 && water.ops[1].points[0][1] === 404
     && JSON.stringify(water.ops[2].points.map(([x, y]) => [x, y])) === '[[300,300],[280,340]]',
   'mirror reflects about a given line, and takes a path string', water.text)
+  const ruled = await run(`const n = symmetry({ x: 340 }, { y: 286 })\nstroke([[100, 100], [120, 130]])\nsymmetry()\nstroke([[1, 1], [2, 2]])\nprint(n)`)
+  g.check(ruled.ops.length === 5 && /\b4\b/.test(ruled.text)
+    && JSON.stringify(ruled.ops.slice(0, 4).map((op) => op.points[0].slice(0, 2).map(Math.round))) === '[[100,100],[580,100],[100,472],[580,472]]',
+  'symmetry repeats a stroke at every mirrored place, and symmetry() ends it', ruled.text)
+  const turned = await run(`symmetry({ center: [340, 286], count: 4 })\nstroke([[340, 186], [340, 150]])`)
+  g.check(JSON.stringify(turned.ops.map((op) => op.points[0].slice(0, 2).map(Math.round))) === '[[340,186],[440,286],[340,386],[240,286]]',
+    'symmetry turns copies around a centre', turned.text)
+  const crowded = await script(`symmetry({ center: [340, 286], count: 8, mirror: true })\nfor (let i = 0; i < 4; i++) stroke([[300, 100 + i], [320, 120]])`)
+  g.check(/under symmetry each stroke counts 16 times/.test(crowded.text), 'symmetry copies count toward the stroke limit', crowded.text)
   const wob = await run('stroke(wobble([[100, 100], [400, 100]], 2))')
   g.check(wob.ops[0].points.length > 2 && wob.ops[0].points.every(([, y]) => Math.abs(y - 100) <= 2.01), 'wobble stays within its amount')
   const badHelper = await script("const a = 1\nfill([[1, 1], [2, 2]])")

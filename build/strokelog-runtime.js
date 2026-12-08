@@ -59,6 +59,7 @@ function __mpxLogOpen(tool, by, color) {
         if (tool === 'smudge') record.brush.smudge = smudgeStrength;
     }
     if (color) record.color = color;
+    if (by === 'user' && __mpxEchoes.length) record.sym = __mpxSymmetryRulers();
     if (__mpxMask) record.sel = __mpxMask.map(([x, y]) => [Math.round(x * 1000) / 1000, Math.round(y * 1000) / 1000]);
     __mpxLogOpenStroke = { record: record, x: [], y: [], p: [], dt: [], pressed: false, startedAt: performance.now() };
 }
@@ -66,7 +67,8 @@ function __mpxLogOpen(tool, by, color) {
 /** One more place the tool touched, in canvas pixels. */
 function __mpxLogPoint(x, y, pressure) {
     const open = __mpxLogOpenStroke;
-    if (!open) return;
+    // The copies a symmetry ruler lays are not the hand's path; the rulers are noted instead.
+    if (!open || __mpxEchoing) return;
     const count = open.x.length;
     if (count && Math.hypot(x - open.x[count - 1], y - open.y[count - 1]) < __MPX_LOG_MIN_STEP) return;
     const force = Number.isFinite(pressure) ? Math.round(pressure * 100) / 100 : 1;

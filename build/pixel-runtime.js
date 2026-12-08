@@ -316,7 +316,7 @@ mixCanvas.addEventListener('pointerdown', (event) => {
     __mpxLogOpen('erase', 'user', null);
     __mpxLogPoint(at[0], at[1], 1);
     try { mixCanvas.setPointerCapture(event.pointerId); } catch (_error) {}
-    __mpxEditApply(work, { path: [at], size: brushSize });
+    for (const path of __mpxEchoPaths([at])) __mpxEditApply(work, { path, size: brushSize });
 }, true);
 mixCanvas.addEventListener('pointermove', (event) => {
     if (!__mpxEraserOn && !__mpxEraserDrag) return;
@@ -327,7 +327,7 @@ mixCanvas.addEventListener('pointermove', (event) => {
     const drag = __mpxEraserDrag;
     if (!drag || event.pointerId !== drag.pointer) return;
     const at = __mpxEraserPoint(event);
-    __mpxEditApply(drag.work, { path: [drag.last, at], size: brushSize });
+    for (const path of __mpxEchoPaths([drag.last, at])) __mpxEditApply(drag.work, { path, size: brushSize });
     drag.last = at;
     __mpxLogPoint(at[0], at[1], 1);
 }, true);

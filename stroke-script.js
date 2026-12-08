@@ -14,6 +14,7 @@
 import { Script, createContext } from 'node:vm'
 import { parsePath } from './outline-path.js'
 import { applyTaper, ellipsePath, smoothPoints, wobble } from './stroke-shapes.js'
+import { readSymmetryRulers, symmetryKeepsAxes, symmetryPoint, symmetryTransforms } from './symmetry.js'
 
 /**
  * The most strokes one script may ask for. Every stroke is real pigment mixed on the
@@ -100,6 +101,38 @@ export function runStrokeScript(code, env) {
   let erases = 0
   let pointCount = 0
   let printed = ''
+  // The symmetry rulers in force: every stroke, fill, erase and gradient that follows is
+  // also laid at each of these places. `null` stands for the place it was drawn at.
+  let echoes = []
+  const places = () => [null, ...echoes]
+  const moved = (matrix, [x, y, ...rest]) => (matrix ? [...symmetryPoint(matrix, x, y), ...rest] : [x, y, ...rest])
+  /** One more stroke, or the reason there is no room for it. */
+  const room = () => {
+    if (strokes.length + erases >= SCRIPT_STROKE_LIMIT) {
+      throw new RangeError(`more than ${SCRIPT_STROKE_LIMIT} strokes in one script${echoes.length ? ` (under symmetry each stroke counts ${echoes.length + 1} times)` : ''}; paint this part, look, then run the next part`)
+    }
+  }
+  const spend = (points) => {
+    pointCount += points
+    if (pointCount > SCRIPT_POINT_LIMIT) {
+      throw new RangeError(`more than ${SCRIPT_POINT_LIMIT} points in one script; use fewer points per stroke or split the script`)
+    }
+  }
+  /** A closed shape as it lands at one of the places. */
+  const shapeAt = (shape, matrix) => {
+    if (!matrix) return shape
+    if (shape.polygon) return { polygon: shape.polygon.map((point) => moved(matrix, point)) }
+    if (shape.path) return { polygon: parsePath(shape.path, true).points.map(([x, y]) => symmetryPoint(matrix, x, y)) }
+    const [cx, cy, rx, ry] = shape.ellipse
+    if (symmetryKeepsAxes(matrix)) return { ellipse: [...symmetryPoint(matrix, cx, cy), rx, ry] }
+    // Turned, an ellipse is no longer upright: hand its outline over instead.
+    const outline = []
+    for (let step = 0; step < 48; step += 1) {
+      const turn = (step / 48) * 2 * Math.PI
+      outline.push(symmetryPoint(matrix, cx + rx * Math.cos(turn), cy + ry * Math.sin(turn)))
+    }
+    return { polygon: outline }
+  }
 
   // Thrown from inside the script's own call, so the stack names the script line.
   const stroke = (points, options = {}) => {
@@ -116,9 +149,6 @@ export function runStrokeScript(code, env) {
     if (options.smooth !== undefined && typeof options.smooth !== 'boolean') throw new TypeError('stroke options: smooth is true or false')
     if (options.taper !== undefined && !['in', 'out', 'both'].includes(options.taper)) throw new TypeError("stroke options: taper is 'in', 'out' or 'both'")
     afterSee('stroke')
-    if (strokes.length >= SCRIPT_STROKE_LIMIT) {
-      throw new RangeError(`more than ${SCRIPT_STROKE_LIMIT} strokes in one script; paint this part, look, then run the next part`)
-    }
     let path = points.map((point, index) => {
       const ok = Array.isArray(point) && (point.length === 2 || point.length === 3)
         && point.every((value) => typeof value === 'number' && Number.isFinite(value))
@@ -127,14 +157,14 @@ export function runStrokeScript(code, env) {
     })
     if (options.smooth) path = smoothPoints(path, 2)
     if (options.taper) path = applyTaper(path, options.taper)
-    pointCount += path.length
-    if (pointCount > SCRIPT_POINT_LIMIT) {
-      throw new RangeError(`more than ${SCRIPT_POINT_LIMIT} points in one script; use fewer points per stroke or split the script`)
-    }
     const picked = {}
     for (const key of STROKE_OPTIONS) if (options[key] !== undefined) picked[key] = options[key]
-    strokes.push({ ...picked, points: path })
-    steps.push({ stroke: strokes.at(-1) })
+    for (const place of places()) {
+      room()
+      spend(path.length)
+      strokes.push({ ...picked, points: path.map((point) => moved(place, point)) })
+      steps.push({ stroke: strokes.at(-1) })
+    }
   }
 
   /**
@@ -180,15 +210,14 @@ export function runStrokeScript(code, env) {
   const pushFill = (shape, pointCost, options, name) => {
     const picked = fillOptions(options, name)
     afterSee(name)
-    if (strokes.length >= SCRIPT_STROKE_LIMIT) {
-      throw new RangeError(`more than ${SCRIPT_STROKE_LIMIT} strokes in one script; paint this part, look, then run the next part`)
+    for (const place of places()) {
+      room()
+      spend(pointCost)
+      const { fill, ...geometry } = shape
+      // A path string keeps its curves where it was drawn; a copy is its sampled outline.
+      strokes.push({ ...picked, ...(place ? shapeAt(geometry, place) : shape) })
+      steps.push({ stroke: strokes.at(-1) })
     }
-    pointCount += pointCost
-    if (pointCount > SCRIPT_POINT_LIMIT) {
-      throw new RangeError(`more than ${SCRIPT_POINT_LIMIT} points in one script; use fewer points per stroke or split the script`)
-    }
-    strokes.push({ ...picked, ...shape })
-    steps.push({ stroke: strokes.at(-1) })
   }
 
   const helpers = {
@@ -251,18 +280,20 @@ export function runStrokeScript(code, env) {
      */
     erase(shape) {
       afterSee('erase')
-      if (strokes.length + erases >= SCRIPT_STROKE_LIMIT) {
-        throw new RangeError(`more than ${SCRIPT_STROKE_LIMIT} strokes in one script; paint this part, look, then run the next part`)
-      }
+      let drawn
       if (typeof shape === 'string') {
         if (!parsePath(shape, true).points.length) throw new TypeError('erase(shape): no points could be read from the path string')
-        steps.push({ erase: { path: shape } })
+        drawn = { path: shape }
       } else {
         const polygon = pathOf(shape, 'erase').map(([x, y]) => [x, y])
         if (polygon.length < 3) throw new TypeError('erase(shape): a polygon needs at least three vertices')
-        steps.push({ erase: { polygon } })
+        drawn = { polygon }
       }
-      erases += 1
+      for (const place of places()) {
+        room()
+        steps.push({ erase: shapeAt(drawn, place) })
+        erases += 1
+      }
     },
     /**
      * Fill a closed shape with colours running into one another, mixed as pigment.
@@ -271,9 +302,6 @@ export function runStrokeScript(code, env) {
      */
     fillGradient(shape, gradient) {
       afterSee('fillGradient')
-      if (strokes.length + erases >= SCRIPT_STROKE_LIMIT) {
-        throw new RangeError(`more than ${SCRIPT_STROKE_LIMIT} strokes in one script; paint this part, look, then run the next part`)
-      }
       const usage = 'fillGradient(shape, { from: [x, y], to: [x, y], colors }) or fillGradient(shape, { center: [x, y], radius, colors })'
       if (gradient === null || typeof gradient !== 'object' || Array.isArray(gradient)) throw new TypeError(usage)
       const unknown = Object.keys(gradient).filter((key) => !['from', 'to', 'center', 'radius', 'colors'].includes(key))
@@ -295,15 +323,34 @@ export function runStrokeScript(code, env) {
         spec.from = [...gradient.from]
         spec.to = [...gradient.to]
       }
+      let drawn
       if (typeof shape === 'string') {
         if (!parsePath(shape, true).points.length) throw new TypeError('fillGradient(shape): no points could be read from the path string')
-        steps.push({ gradient: { path: shape, ...spec } })
+        drawn = { path: shape }
       } else {
         const polygon = pathOf(shape, 'fillGradient').map(([x, y]) => [x, y])
         if (polygon.length < 3) throw new TypeError('fillGradient(shape): a polygon needs at least three vertices')
-        steps.push({ gradient: { polygon, ...spec } })
+        drawn = { polygon }
       }
-      erases += 1
+      for (const place of places()) {
+        room()
+        // The colours run the same way across each copy as across the shape drawn.
+        const run = !place ? spec : spec.center
+          ? { ...spec, center: symmetryPoint(place, ...spec.center) }
+          : { ...spec, from: symmetryPoint(place, ...spec.from), to: symmetryPoint(place, ...spec.to) }
+        steps.push({ gradient: { ...shapeAt(drawn, place), ...run } })
+        erases += 1
+      }
+    },
+    /**
+     * Symmetry rulers: what follows is painted at every mirrored or turned place too.
+     * symmetry() puts the rulers away. Returns how many of each stroke there will be.
+     */
+    symmetry(...rulers) {
+      afterSee('symmetry')
+      const named = { x: { x: env.canvas.width / 2 }, y: { y: env.canvas.height / 2 } }
+      echoes = symmetryTransforms(readSymmetryRulers(rulers.map((ruler) => (typeof ruler === 'string' && named[ruler]) || ruler)))
+      return echoes.length + 1
     },
     /** Paint the strokes that follow on this layer. */
     layer(id) {

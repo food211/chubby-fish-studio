@@ -283,6 +283,8 @@ function __mpxState() {
         concentration: __mpxCurrentStrength(),
         mixStrength: livePainter ? livePainter.getMixStrength() : null,
         wetness: toolStates.watercolor.wetness,
+        // The user's symmetry rulers, when any are out; they repeat the user's strokes only.
+        ...(__mpxEchoes.length ? { userSymmetry: __mpxSymmetryRulers() } : {}),
         colors: { foreground: foregroundColor, background: backgroundColor },
         palette: currentPalette,
         history: {
@@ -1041,13 +1043,15 @@ vendor = replaceOnce(vendor, `    if (!color || !painter) return null;
 
     const colorRGB = hexToRgb(color);`, `    if (!color || !painter) return null;
     __mpxLogPoint(x, y, pressure);
+    __mpxEcho(x, y, prevX, prevY, (ex, ey, epx, epy) => drawBrush(ex, ey, color, epx, epy, pressure));
 
     const colorRGB = hexToRgb(color);`, 'stroke log: brush point')
 vendor = replaceOnce(vendor, `function smudgeAlongPath(x1, y1, x2, y2) {
     if (!painter) return;`, `function smudgeAlongPath(x1, y1, x2, y2) {
     if (!painter) return;
     __mpxLogPoint(x1, y1, 1);
-    __mpxLogPoint(x2, y2, 1);`, 'stroke log: smudge point')
+    __mpxLogPoint(x2, y2, 1);
+    __mpxEcho(x1, y1, x2, y2, (ex1, ey1, ex2, ey2) => smudgeAlongPath(ex1, ey1, ex2, ey2));`, 'stroke log and symmetry: smudge point')
 vendor = replaceOnce(vendor, `        pushSnapshot();
         smudgeSnapshotCache = null;`, `        pushSnapshot();
         __mpxLogClose();
@@ -1059,6 +1063,9 @@ vendor += '\n' + readFileSync(join(HERE, 'mask-runtime.js'), 'utf8') + '\n'
 vendor += '\n' + readFileSync(join(HERE, 'layers-runtime.js'), 'utf8').replace('__MPX_LAYER_LIMIT__', String(LAYER_LIMIT)) + '\n'
 vendor += '\n' + readFileSync(join(HERE, 'pixel-runtime.js'), 'utf8') + '\n'
 vendor += '\n' + readFileSync(join(HERE, 'strokelog-runtime.js'), 'utf8') + '\n'
+// One file works the mirrored places out for the host and for the panel alike.
+vendor += '\n' + readFileSync(join(PKG_ROOT, 'symmetry.js'), 'utf8').replace(/^export /gm, '') + '\n'
+vendor += '\n' + readFileSync(join(HERE, 'symmetry-runtime.js'), 'utf8') + '\n'
 vendor += API_TAIL
 
 // ------------------------------------------------------------------ css
