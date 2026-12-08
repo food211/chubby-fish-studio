@@ -237,6 +237,13 @@ export async function run() {
   const sized = await script("fillEllipse(100, 100, 30, 30, { size: 5 })")
   g.check(/unknown size/.test(sized.text), 'a fill refuses a size it would ignore', sized.text)
 
+  // The reply names the layer the paint landed on.
+  await request('/mpx/canvas/push', 'POST', { sessionId: 'check', png: PIXEL, meta: { canvas: { width: 680, height: 572 },
+    layers: { active: 3, items: [1, 2, 3].map((id) => ({ id, name: 'L' + id, visible: true, locked: false, opacity: 1, mix: 'push' })) } } })
+  await tools.get('canvas_look').execute({}, exec)
+  const placed = await draw({ strokes: [{ path: '10,10 50,50' }] })
+  g.check(/Applied 1 brush stroke\(s\) on layer 3 "L3", the top of 3 layers\./.test(placed.text), 'the reply names the layer painted', placed.text)
+
   streamRes.emit('close')
   return g.results
 }

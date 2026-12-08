@@ -2424,7 +2424,14 @@ export function apply(ctx) {
         // polygon or a curve was still being expanded.
         if (pulledPoints) corrected(`${pulledPoints} point(s) outside the canvas were pulled onto the edge`)
         const fixed = corrections.length ? ` Corrected to a legal value: ${corrections.join('; ')}.` : ''
-        return { text: `Applied ${parts.join(' and ')}. ${tail} One undo takes the whole call back.${fixed}` }
+        // Named every time: a stroke meant for another layer is the mistake that costs most
+        // to find afterwards, since paint under or over the wrong layer looks like no paint.
+        const items = Array.isArray(layerState?.items) ? layerState.items : []
+        const index = items.indexOf(layer)
+        const place = items.length < 2 ? '' : index === items.length - 1 ? `, the top of ${items.length} layers`
+          : index === 0 ? `, the bottom of ${items.length} layers` : `, ${index + 1} of ${items.length} from the bottom`
+        const where = layer ? ` on layer ${layer.id} "${layer.name}"${place}` : ''
+        return { text: `Applied ${parts.join(' and ')}${where}. ${tail} One undo takes the whole call back.${fixed}` }
       },
     }
     scope.tools.register(drawTool)
