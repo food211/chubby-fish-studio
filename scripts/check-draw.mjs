@@ -284,17 +284,16 @@ export async function run() {
   // A script orders its own steps: which layer, what selection, and what to send back.
   const staged = await call('canvas_script', { code: [
     'layer(1)', 'stroke([[10, 10], [50, 50]])',
-    'see(100, 100, 300, 300)',
     'layer(2)', 'select([[100, 100], [300, 100], [200, 300]], 0)', 'stroke([[120, 120], [200, 200]])', 'deselect()',
-    'see()',
+    'see(100, 100, 300, 300)', 'see()',
   ].join('\n') })
   const order = staged.sent.map((op) => (op.type === 'layer' ? op.action + op.layer : op.type === 'stroke' ? 'stroke' + op.layerId
     : op.type === 'mask' ? (op.mask ? 'mask' : 'unmask') : op.type === 'render' ? (op.crop ? 'crop' : 'whole') : op.type))
-  g.check(order.join(' ') === 'select1 stroke1 flush-ack crop select2 mask stroke2 unmask flush-ack whole',
-    'a script runs layers, selections and views in the order it wrote them', order.join(' '))
-  g.check(staged.images?.length === 2 && /Picture 1 of 2, that area at that point/.test(staged.text) && /Picture 2 of 2, the canvas/.test(staged.text)
+  g.check(order.join(' ') === 'select1 stroke1 select2 mask stroke2 unmask flush-ack crop whole',
+    'a script runs its layer and selection steps in order, then takes its views', order.join(' '))
+  g.check(staged.images?.length === 2 && /Picture 1 of 2, that area now/.test(staged.text) && /Picture 2 of 2, the canvas/.test(staged.text)
     && staged.sent.filter((op) => op.type === 'stroke')[1].joinsPrevious === true,
-    'each see() sends its own picture, and the strokes stay one undo step', staged.text.slice(0, 200))
+    'each see() sends its own picture, and the strokes are one undo step', staged.text.slice(0, 200))
   const mask = staged.sent.find((op) => op.type === 'mask').mask
   g.check(mask.length === 3 && Math.abs(mask[0][0] - 100 / 680) < 1e-9 && Math.abs(mask[2][1] - 300 / 572) < 1e-9, 'select takes canvas pixels', JSON.stringify(mask[0]))
   const fresh = await call('canvas_script', { layer: 1, see: 'none', code: 'addLayer("glaze")\nstroke([[10, 10], [50, 50]])' })
@@ -309,6 +308,8 @@ export async function run() {
   const greedy = await script2('for (let i = 0; i < 5; i++) see()')
   const flat = await script2('layer(1)\nselect([[1, 1], [2, 2], [3, 3]])\nstroke([[1, 1], [2, 2]])')
   const unnamed = await script2('stroke([[1, 1], [2, 2]])\nlayer(1)')
+  const midway = await script2('layer(1)\nstroke([[1, 1], [2, 2]])\nsee()\nstroke([[3, 3], [4, 4]])')
+  g.check(/line 4: Error: stroke after see\(\): see\(\) goes at the end/.test(midway.text), 'a see() in the middle of a script is refused', midway.text)
   g.check(/there is no layer 9/.test(lost.text) && /line 1: RangeError: more than 4 see/.test(greedy.text)
     && /select: The selection must enclose an area/.test(flat.text) && /say which one with layer/.test(unnamed.text),
     'a bad step stops the script before anything is painted', [lost.text, greedy.text, flat.text, unnamed.text].map((t) => t.slice(0, 60)).join(' | '))

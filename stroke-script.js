@@ -65,8 +65,8 @@ function lineOf(error) {
 export function runStrokeScript(code, env) {
   if (typeof code !== 'string' || !code.trim()) throw new StrokeScriptError('the script is empty')
   const strokes = []
-  // Everything the script asked for, in order: strokes, and between them the layer to
-  // paint on, the selection to paint inside and the views to send back.
+  // Everything the script asked for, in order: strokes, between them the layer to paint
+  // on and the selection to paint inside, and at the end the views to send back.
   const steps = []
   let views = 0
   let pointCount = 0
@@ -84,6 +84,7 @@ export function runStrokeScript(code, env) {
     if (unknown.length) {
       throw new TypeError(`stroke options: unknown ${unknown.join(', ')}; the options are ${STROKE_OPTIONS.join(', ')}`)
     }
+    afterSee('stroke')
     if (strokes.length >= SCRIPT_STROKE_LIMIT) {
       throw new RangeError(`more than ${SCRIPT_STROKE_LIMIT} strokes in one script; paint this part, look, then run the next part`)
     }
@@ -103,6 +104,13 @@ export function runStrokeScript(code, env) {
     steps.push({ stroke: strokes.at(-1) })
   }
 
+  /**
+   * A view shows the finished script: the script cannot act on a picture, so one taken
+   * halfway would only cost tokens and look like a check that nothing could follow up.
+   */
+  const afterSee = (name) => {
+    if (views) throw new Error(`${name} after see(): see() goes at the end of a script, since the script cannot act on the picture. To look and then decide, end the script here and send the rest as the next one`)
+  }
   /** A path argument of a helper, checked where the script called it. */
   const pathOf = (points, name) => {
     const ok = Array.isArray(points) && points.every((point) => Array.isArray(point) && point.length >= 2
@@ -138,6 +146,7 @@ export function runStrokeScript(code, env) {
   /** Record one filled shape; canvas_draw winds the brush through it and clips to its edge. */
   const pushFill = (shape, pointCost, options, name) => {
     const picked = fillOptions(options, name)
+    afterSee(name)
     if (strokes.length >= SCRIPT_STROKE_LIMIT) {
       throw new RangeError(`more than ${SCRIPT_STROKE_LIMIT} strokes in one script; paint this part, look, then run the next part`)
     }
@@ -198,6 +207,7 @@ export function runStrokeScript(code, env) {
     /** Paint the strokes that follow on this layer. */
     layer(id) {
       if (!Number.isInteger(id)) throw new TypeError('layer(id): id is a layer id, as canvas_state lists them')
+      afterSee('layer')
       steps.push({ layer: id })
     },
     /** Add a layer above the one being painted on; the strokes that follow go on it. */
@@ -205,11 +215,13 @@ export function runStrokeScript(code, env) {
       if (name !== undefined && (typeof name !== 'string' || !name.trim() || name.length > 64)) {
         throw new TypeError('addLayer(name): name, if given, is up to 64 characters')
       }
+      afterSee('addLayer')
       steps.push({ addLayer: name ?? '' })
     },
     /** Keep the strokes that follow inside a closed shape: polygon vertices or a path string. */
     select(shape, jitter = 1) {
       if (typeof jitter !== 'number' || !(jitter >= 0 && jitter <= 20)) throw new TypeError('select(shape, jitter): jitter must be 0-20 pixels')
+      afterSee('select')
       if (typeof shape === 'string') {
         if (!parsePath(shape, true).points.length) throw new TypeError('select(shape): no points could be read from the path string')
         steps.push({ select: { path: shape, jitter } })
@@ -221,11 +233,12 @@ export function runStrokeScript(code, env) {
     },
     /** Release the selection. */
     deselect() {
+      afterSee('deselect')
       steps.push({ select: null })
     },
     /**
-     * Send back a picture of the canvas as it is at this point of the script: the whole
-     * canvas, or the rectangle between two corners enlarged.
+     * Send back a picture of the finished script: the whole canvas, or the rectangle
+     * between two corners enlarged. Written last; several may follow one another.
      */
     see(...corners) {
       if (corners.length !== 0 && corners.length !== 4) throw new TypeError('see() shows the whole canvas, see(x1, y1, x2, y2) one rectangle of it, in canvas pixels')
