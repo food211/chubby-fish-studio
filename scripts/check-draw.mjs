@@ -321,6 +321,12 @@ export async function run() {
     && fixed.ops.findIndex((op) => op.type === 'erase') < fixed.ops.findIndex((op) => op.type === 'stroke')
     && !rubbed[0].joinsPrevious && rubbed[1].joinsPrevious && /2 erased/.test(fixed.text),
     'erase rubs out a shape on the layer being painted, in the script\'s undo step', fixed.text)
+  // A stroke written the canvas_draw way is understood: smooth and taper as options, see as a fraction string.
+  const shaped = await call('canvas_script', { layer: 2, code: 'stroke([[100,100],[200,140],[300,100]], { size: 6, smooth: true, taper: "out" })\nsee("0.1,0.1 0.5,0.4")' })
+  const curve = shaped.ops.find((op) => op.type === 'stroke')
+  g.check(curve && curve.points.length > 3 && curve.points.at(-1).length === 3 && curve.points.at(-1)[2] < 1
+    && /That area now/.test(shaped.text),
+    'a script stroke takes smooth and taper as options, and see() a fraction string', shaped.text.slice(0, 200))
   // The eraser is also a tool a stroke can hold: a line rubs a band, a filled shape its inside.
   const wiped = await call('canvas_draw', { layer: 2, see: 'none', strokes: [
     { tool: 'erase', path: '100,100 200,100', size: 24 },

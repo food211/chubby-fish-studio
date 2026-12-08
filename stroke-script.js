@@ -34,6 +34,11 @@ const SCRIPT_NAME = 'script.js'
 /** What a stroke's options may carry; anything else is a mistake worth naming. */
 const STROKE_OPTIONS = ['color', 'size', 'strength', 'wetness', 'spacing', 'brushType', 'tool',
   'usePressure', 'pressureCurve', 'drip', 'dripAmount']
+/**
+ * Options that shape the path, as canvas_draw's fields of the same name do: the same thing
+ * as wrapping the points in smooth() or taper(), for a stroke written the canvas_draw way.
+ */
+const PATH_OPTIONS = ['smooth', 'taper']
 
 /** A script that could not be run to the end, with the line it stopped on when known. */
 export class StrokeScriptError extends Error {
@@ -81,20 +86,24 @@ export function runStrokeScript(code, env) {
     if (options === null || typeof options !== 'object' || Array.isArray(options)) {
       throw new TypeError('stroke(points, options): options must be an object')
     }
-    const unknown = Object.keys(options).filter((key) => !STROKE_OPTIONS.includes(key))
+    const unknown = Object.keys(options).filter((key) => !STROKE_OPTIONS.includes(key) && !PATH_OPTIONS.includes(key))
     if (unknown.length) {
-      throw new TypeError(`stroke options: unknown ${unknown.join(', ')}; the options are ${STROKE_OPTIONS.join(', ')}`)
+      throw new TypeError(`stroke options: unknown ${unknown.join(', ')}; the options are ${[...STROKE_OPTIONS, ...PATH_OPTIONS].join(', ')}`)
     }
+    if (options.smooth !== undefined && typeof options.smooth !== 'boolean') throw new TypeError('stroke options: smooth is true or false')
+    if (options.taper !== undefined && !['in', 'out', 'both'].includes(options.taper)) throw new TypeError("stroke options: taper is 'in', 'out' or 'both'")
     afterSee('stroke')
     if (strokes.length >= SCRIPT_STROKE_LIMIT) {
       throw new RangeError(`more than ${SCRIPT_STROKE_LIMIT} strokes in one script; paint this part, look, then run the next part`)
     }
-    const path = points.map((point, index) => {
+    let path = points.map((point, index) => {
       const ok = Array.isArray(point) && (point.length === 2 || point.length === 3)
         && point.every((value) => typeof value === 'number' && Number.isFinite(value))
       if (!ok) throw new TypeError(`stroke points[${index}] must be [x, y] or [x, y, pressure] of finite numbers`)
       return [...point]
     })
+    if (options.smooth) path = smoothPoints(path, 2)
+    if (options.taper) path = applyTaper(path, options.taper)
     pointCount += path.length
     if (pointCount > SCRIPT_POINT_LIMIT) {
       throw new RangeError(`more than ${SCRIPT_POINT_LIMIT} points in one script; use fewer points per stroke or split the script`)
@@ -261,7 +270,15 @@ export function runStrokeScript(code, env) {
      * between two corners enlarged. Written last; several may follow one another.
      */
     see(...corners) {
-      if (corners.length !== 0 && corners.length !== 4) throw new TypeError('see() shows the whole canvas, see(x1, y1, x2, y2) one rectangle of it, in canvas pixels')
+      // The call's own `see` writes an area as fractions in one string; the same is read here.
+      if (corners.length === 1 && typeof corners[0] === 'string') {
+        const parts = corners[0].trim().split(/[\s,;]+/).map(Number)
+        if (parts.length !== 4 || !parts.every((value) => Number.isFinite(value) && value >= 0 && value <= 1)) {
+          throw new TypeError('see("x,y x,y"): two corners as fractions of the canvas, 0-1; or see(x1, y1, x2, y2) in canvas pixels')
+        }
+        corners = [parts[0] * env.canvas.width, parts[1] * env.canvas.height, parts[2] * env.canvas.width, parts[3] * env.canvas.height]
+      }
+      if (corners.length !== 0 && corners.length !== 4) throw new TypeError('see() shows the whole canvas; see(x1, y1, x2, y2) one rectangle of it in canvas pixels, or see("x,y x,y") in fractions')
       numbers(corners, 'see(x1, y1, x2, y2)')
       views += 1
       if (views > SCRIPT_VIEW_LIMIT) throw new RangeError(`more than ${SCRIPT_VIEW_LIMIT} see() calls in one script; every picture costs tokens, so keep the ones you will act on`)
