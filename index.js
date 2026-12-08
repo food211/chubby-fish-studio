@@ -92,6 +92,8 @@ const OWN_DRAW_GRACE_MS = 2500
  */
 const NOTE_MAX_CHARS = 2400
 const NOTES_MAX_TOTAL = 12000
+/** A note with less room than this is flagged in the index: about two more lines. */
+const NOTE_NEARLY_FULL = 300
 const NOTE_SEEDS = {
   'brushes.md': [
     '# 笔刷与参数',
@@ -272,7 +274,7 @@ const BRUSH_GUIDE = [
   '',
   'The drip run-off is its own switch, not a wetness value: `drip: "on" | "off" | "auto"` per stroke, and `dripAmount` 0-2 for how eagerly drops spawn and how many may run at once. It needs `watercolor` at wetness 50 or more; below that nothing spawns whatever the switch says. `dripAmount` changes density only — the distance a drop travels is set by the brush size and the wetness, so a longer run wants a bigger brush or wetter paint rather than a higher amount.',
   '',
-  'Possible starting points include watercolor for atmosphere, circle for crisp shapes, soft for soft edges, and a small flat brush at spacing 1 and strength 75-90 for pencil-like marks. Smudge can blend neighbouring colours or pull an existing colour into streaks. Two things no setting changes: a watercolor white over dark stays grey however many passes it gets, and circle/flat/soft cannot make a wash. Width: circle/flat/soft paint about 1 x size, watercolor/dry/splatter about 2 x size.',
+  'Possible starting points include watercolor for atmosphere, circle for crisp shapes, soft for soft edges, and a small flat brush at spacing 1 and strength 75-90 for pencil-like marks. Smudge can blend neighbouring colours or pull an existing colour into streaks. Three things no setting changes: a watercolor white over dark stays grey however many passes it gets; circle/flat/soft cannot make a wash; and strength below 100 over existing paint mixes with it as pigment instead of glazing it (a pale blush at 50 over blue goes grey and streaky), so a colour laid over another takes strength 100, and a see-through tint is a layer of its own with its opacity lowered. Width: circle/flat/soft paint about 1 x size, watercolor/dry/splatter about 2 x size.',
 ].join('\n')
 
 /**
@@ -1968,13 +1970,31 @@ export function apply(ctx) {
           }
         }
 
+        /**
+         * One note is full while the notes as a whole have room: the line is not written,
+         * and the reply carries the note itself, so the next call can settle it without a read.
+         * @param {string} name - the note.
+         * @param {string} body - what it holds now.
+         * @param {string} addition - the line that did not fit.
+         * @param {number} size - how long the note would have become.
+         * @returns {{ text: string }} the refusal, with both ways out.
+         */
+        const noteFull = (name, body, addition, size) => ({
+          text: `没写进去：${name} 会到 ${size} 字，单篇上限 ${NOTE_MAX_CHARS}。这一条还没记下，下一步二选一，别就此放下：\n`
+            + `1. 压缩这一篇：把下面的原文合并同类、删掉过时的，连同新这一条一起用 replace 写回（不用再 read）。\n`
+            + `2. 另起一篇：换一个更具体的 file 名字再 append，比如按主题分出去。\n\n`
+            + `新这一条：\n${addition}\n\n${name} 现在的全文：\n${body.trim()}`,
+        })
+
         if (action === 'index') {
           const notes = await listNotes()
           const total = notes.reduce((sum, note) => sum + note.chars, 0)
           if (!notes.length) return { text: '画布记忆还是空的。画完把结论 append 进来，下一篇会话就能继承。' }
           const lines = notes.map((note, index) => {
             const brief = note.first.length > 80 ? `${note.first.slice(0, 80)}…` : note.first
-            return `${index + 1}. ${note.name} · ${note.title} — ${brief}（${note.chars} 字）`
+            // A note about to fill up is said so here, before a line is written for it.
+            const room = NOTE_MAX_CHARS - note.chars
+            return `${index + 1}. ${note.name} · ${note.title} — ${brief}（${note.chars}/${NOTE_MAX_CHARS} 字${room < NOTE_NEARLY_FULL ? '，快满了：再记先压缩，或另起一篇' : ''}）`
           })
           return { text: `肥鱼画室·画布记忆（${notes.length} 篇，共 ${total}/${NOTES_MAX_TOTAL} 字）\n${lines.join('\n')}\n\n读一篇：canvas_notes { action: "read", file: "<名字>" }` }
         }
@@ -1996,7 +2016,7 @@ export function apply(ctx) {
           try { existing = await readFile(join(NOTES_DIR, file), 'utf8') } catch { existing = `# ${file.replace(/\.md$/, '')}\n` }
           const addition = text.startsWith('-') ? text : `- ${text}`
           const next = `${existing.trimEnd()}\n${addition}\n`
-          if (next.length > NOTE_MAX_CHARS) return overBudget(`这一篇会到 ${next.length} 字。`)
+          if (next.length > NOTE_MAX_CHARS) return noteFull(file, existing, addition, next.length)
           const total = (await notesTotalChars()) - existing.length + next.length
           if (total > NOTES_MAX_TOTAL) return overBudget(`整份记忆会到 ${total} 字。`)
           await writeFile(join(NOTES_DIR, file), next, 'utf8')
@@ -2091,7 +2111,7 @@ export function apply(ctx) {
                 pressureCurve: { type: 'string', description: 'Pressure response: linear, soft, firm (holds width, tapers late) or ink (gives way early).' },
                 color: { type: 'string', description: 'Hex colour, e.g. #3355cc; defaults to the foreground colour. An unreadable value is ignored.' },
                 size: { type: 'number', description: 'Canvas pixels, clamped to 0.5-600. A line comes out about 1.5-2x this wide (flat about 1x); defaults to the brush size.' },
-                strength: { type: 'number', description: 'Pigment 1-100, clamped: 100 lays solid, 20 is a stain. Defaults to the panel slider.' },
+                strength: { type: 'number', description: 'Pigment 1-100, clamped: 100 lays solid, 20 is a stain on bare paper. It is not transparency: over paint already there (on this layer or a layer below) a lower value mixes with it as pigment, so pink at 50 over blue turns grey-violet and drags streaks across a colour edge. A different colour on top of paint takes 100; for a see-through tint, paint it at 100 on its own layer and lower that layer\'s opacity. Defaults to the panel slider.' },
                 wetness: { type: 'number', description: 'Edge bleed 0-100, clamped: 100 bleeds, 20 holds. Defaults to the panel slider.' },
           drip: {
             type: 'string',
