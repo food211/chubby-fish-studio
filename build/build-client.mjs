@@ -169,9 +169,14 @@ let vendor = JS_ORDER.map((rel) => {
 
 vendor = replaceOnce(
   vendor,
-  "a.download = 'mixbox-palette.png';",
-  "a.download = 'CFS-' + Date.now() + '.png';",
-  'studio PNG download name',
+  [
+    "const a = document.createElement('a');",
+    '            a.href = dataURL;',
+    "            a.download = 'mixbox-palette.png';",
+    '            a.click();',
+  ].join('\n'),
+  '__mpxSavePicture(dataURL);',
+  'PNG button saves through the host',
 )
 vendor = replaceOnce(
   vendor,
@@ -937,6 +942,7 @@ return {
         return thumbnail;
     },
     recorder: __mpxRecorder,
+    onSavePicture: function (callback) { __mpxPictureSaver = callback; },
     nextFrame: __mpxNextFrame,
     flush: function () {
         // Commit whatever the painter still has queued, so a capture cannot read a

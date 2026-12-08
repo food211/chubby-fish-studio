@@ -48,7 +48,10 @@ window.__ModuleLoader__.load({
       "High": "高清",
       "Max": "最高",
       "Canvas": "画布",
-      "Recording folder": "录制保存目录",
+      "Save folder": "保存目录",
+      "Recordings and pictures saved with the PNG button both go here.": "录制的视频和用 PNG 按钮保存的图片都存在这里。",
+      "Picture saved": "图片已保存",
+      "Could not save to the folder ({reason}); the picture went to the download folder instead": "没能存进保存目录（{reason}），图片改存到了下载文件夹",
       "Save to": "保存到",
       "Choose folder…": "选择文件夹…",
       "Default": "用默认",
@@ -9108,10 +9111,7 @@ function bindEvents() {
         rectSelectBtn.removeAttribute('data-i18n-title');
         rectSelectBtn.addEventListener('click', () => {
             const dataURL = painter.toDataURL('image/png');
-            const a = document.createElement('a');
-            a.href = dataURL;
-            a.download = 'CFS-' + Date.now() + '.png';
-            a.click();
+            __mpxSavePicture(dataURL);
             track('save_canvas_png', {
                 canvas_w: mixCanvas.width,
                 canvas_h: mixCanvas.height
@@ -11990,6 +11990,14 @@ const __mpxLegacyProjectKey = 'cfs_layers_v1';
 let __mpxRestoreFailed = false;
 const __mpxChangeListeners = new Set();
 
+// The PNG button hands its picture to the panel runtime, which sends it to the folder
+// from the settings. Nothing listening is a wiring fault, not a reason to drop the save.
+let __mpxPictureSaver = null;
+function __mpxSavePicture(dataURL) {
+    if (!__mpxPictureSaver) throw new Error('the PNG button has nowhere to send the picture');
+    __mpxPictureSaver(dataURL);
+}
+
 // Every place the app used to save the painting to localStorage calls this instead;
 // the panel runtime listens and saves to the host.
 function __mpxPaintingChanged() {
@@ -13831,6 +13839,7 @@ return {
         return thumbnail;
     },
     recorder: __mpxRecorder,
+    onSavePicture: function (callback) { __mpxPictureSaver = callback; },
     nextFrame: __mpxNextFrame,
     flush: function () {
         // Commit whatever the painter still has queued, so a capture cannot read a
@@ -14865,7 +14874,7 @@ return {
         '</div>',
         `<p class="mpx-hint">${t('Resizing resamples the painting and resets the undo history.')}</p>`,
 
-        `<p class="mpx-section">${t('Recording folder')}</p>`,
+        `<p class="mpx-section">${t('Save folder')}</p>`,
         '<div class="mpx-box">',
         `<div class="mpx-field mpx-field-col"><label>${t('Save to')}</label>`
           + '<p class="mpx-path" data-mpx-record-dir></p>'
@@ -14874,6 +14883,7 @@ return {
           + `<button type="button" class="mpx-pick-btn" data-mpx-record-clear>${t('Default')}</button>`
           + `<button type="button" class="mpx-pick-btn" data-mpx-record-open>${t('Open folder')}</button>`
           + '</div></div>',
+        `<p class="mpx-hint">${t('Recordings and pictures saved with the PNG button both go here.')}</p>`,
         `<div class="mpx-field mpx-field-col"><label>${t('Export format')}</label>`
           + '<div class="mpx-seg mpx-seg-formats" role="group">'
           + RECORD_FORMATS.map((format) => `<button type="button" data-mpx-format="${format}">${RECORD_FORMAT_LABELS[format]}</button>`).join('')
@@ -15361,6 +15371,38 @@ return {
       }
       // The agent drives the same recorder; its start/stop announces itself here too.
       controller.showRecToast = showRecToast;
+
+      // The PNG button: into the folder from the settings, like the recordings. Only when
+      // the host cannot take it does the browser download step in, and it says so.
+      api.onSavePicture(async (dataURL) => {
+        const comma = dataURL.indexOf(',');
+        const dir = (controller.settings || {}).recordDir || '';
+        let reply = null;
+        let reason = t('the host did not answer');
+        try {
+          const response = await fetch('/mpx/canvas/picture', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ data: dataURL.slice(comma + 1), dir }),
+          });
+          reply = await response.json();
+        } catch (error) {
+          console.error('[mpx] saving the picture failed', error);
+        }
+        if (reply && reply.ok) {
+          showRecToast(t('Picture saved'), 2600, { label: t('Open folder'), run: () => { openRecordFolder(reply.dir || dir); } });
+          return;
+        }
+        if (reply && reply.reason) reason = String(reply.reason);
+        console.error('[mpx] picture not saved to the folder:', reason);
+        const link = window.document.createElement('a');
+        link.href = dataURL;
+        link.download = 'CFS-' + Date.now() + '.png';
+        window.document.body.appendChild(link);
+        link.click();
+        link.remove();
+        showRecToast(t('Could not save to the folder ({reason}); the picture went to the download folder instead', { reason }), 6000);
+      });
       /** Dismiss it early: a toast sitting over the painting must not outstay its welcome. */
       controller.hideRecToast = () => recToast.setAttribute('data-on', 'false');
 

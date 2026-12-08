@@ -685,6 +685,14 @@ const __mpxLegacyProjectKey = 'cfs_layers_v1';
 let __mpxRestoreFailed = false;
 const __mpxChangeListeners = new Set();
 
+// The PNG button hands its picture to the panel runtime, which sends it to the folder
+// from the settings. Nothing listening is a wiring fault, not a reason to drop the save.
+let __mpxPictureSaver = null;
+function __mpxSavePicture(dataURL) {
+    if (!__mpxPictureSaver) throw new Error('the PNG button has nowhere to send the picture');
+    __mpxPictureSaver(dataURL);
+}
+
 // Every place the app used to save the painting to localStorage calls this instead;
 // the panel runtime listens and saves to the host.
 function __mpxPaintingChanged() {
