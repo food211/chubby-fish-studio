@@ -35,6 +35,7 @@
     "stroke-script.js",
     "stroke-shapes.js",
     "symmetry.js",
+    "canvas-clip.js",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",

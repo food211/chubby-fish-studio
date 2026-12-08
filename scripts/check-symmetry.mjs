@@ -91,6 +91,19 @@ try {
   await drag([[W - 150, 100], [W - 100, 180]])
   await page.locator('#brushBtn').click()
 
+  // Turned a quarter, the left-right ruler mirrors top and bottom instead.
+  await mode('lr')
+  await page.locator('[data-sym-angle]').fill('90')
+  const quarter = await page.evaluate(() => window.studio.api.state().userSymmetry)
+  if (JSON.stringify(quarter) !== JSON.stringify([{ through: [W / 2, H / 2], angle: 180 }])) fail('the turned ruler: ' + JSON.stringify(quarter))
+  await page.locator('#mpxSymmetryBtn').click()
+  await drag([[W - 60, 60], [W - 40, 90]])
+  const turnedPair = await painted([[W - 60, 60], [W - 60, H - 60], [60, 60]])
+  if (turnedPair.join() !== 'true,true,false') fail('a ruler turned 90°: ' + turnedPair)
+  await mode('lr')
+  await page.locator('[data-sym-recenter]').click()
+  if (await page.locator('[data-sym-angle]').inputValue() !== '0') fail('straightening did not reset the angle')
+
   // Six around a centre.
   await mode('turn')
   const copies = await page.evaluate(() => window.studio.api.state().userSymmetry[0])

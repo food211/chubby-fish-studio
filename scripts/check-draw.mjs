@@ -113,8 +113,21 @@ export async function run() {
   const overshoot = await draw({ strokes: [{ path: '0.2,0.2 0.3,1.02', brushType: 'circle', size: 30 }] })
   const overshootPoints = overshoot.ops.flatMap((op) => op.points)
   g.check(overshoot.ops.length === 1, 'fraction with one overshoot value still paints', `${overshoot.ops.length} stroke`)
-  g.check(inside(overshootPoints), 'overshoot coordinates land on the canvas', JSON.stringify(overshootPoints.at(-1)))
-  g.check(/Corrected to a legal value/.test(overshoot.text), 'the reply names the correction')
+  g.check(Math.abs(overshootPoints.at(-1)[1] - 583.44) < 0.01 && !/Corrected/.test(overshoot.text),
+    'a stroke may run a little off the canvas, uncorrected', JSON.stringify(overshootPoints.at(-1)) + overshoot.text)
+  // Far off the canvas a stroke is cut, keeping its direction: not bent onto the edge.
+  const cut = await draw({ strokes: [{ path: '340,286 2340,2286', unit: 'pixels', brushType: 'circle', size: 20, smooth: false }] })
+  const cutEnd = cut.ops[0].points.at(-1)
+  g.check(Math.abs(cutEnd[0] - 340 - (cutEnd[1] - 286)) < 0.01 && cutEnd[1] > 572 && cutEnd[1] < 572 + 60,
+    'a stroke that runs far off the canvas is cut just past the edge, still on its line', JSON.stringify(cutEnd))
+  const fractions = await draw({ strokes: [{ path: '0.5,0.5 1.8,0.5', brushType: 'circle', size: 20 }] })
+  g.check(fractions.ops[0].points[0][0] === 340 && fractions.ops[0].points.at(-1)[0] > 680,
+    'fractions that run well past the edge are still fractions', JSON.stringify(fractions.ops[0].points))
+  const fillCut = await draw({ strokes: [{ path: '-200,-200 300,-200 300,300 -200,300', fill: true, unit: 'pixels', color: '#112233' }] })
+  g.check(JSON.stringify(fillCut.ops[0].clip) === '[[0,300],[0,0],[300,0],[300,300]]' || fillCut.ops[0].clip.every(([x, y]) => x >= 0 && y >= 0 && x <= 300 && y <= 300),
+    'a fill that overhangs the canvas is cut at the edge', JSON.stringify(fillCut.ops[0].clip))
+  const gone = await draw({ strokes: [{ path: '340,286 400,300', size: 10 }, { path: '-900,-900 -800,-850', unit: 'pixels', size: 10 }] })
+  g.check(gone.ops.length === 1 && /1 stroke\(s\) lay wholly outside the canvas/.test(gone.text), 'a stroke wholly outside paints nothing and is reported', gone.text)
 
   const knobs = await draw({ strokes: [{ path: '0.2,0.2 0.3,0.3', brushType: 'oil', color: 'blue', size: 900, strength: 150, wetness: 120, spacing: 0, dripAmount: 5 }] })
   const op = knobs.ops[0] || {}
@@ -127,7 +140,7 @@ export async function run() {
   g.check(op.color === undefined, 'unreadable colour dropped', String(op.color))
 
   const pixels = await draw({ strokes: [{ path: '0.5,0.5 -20,700', unit: 'pixels', size: 30 }] })
-  g.check(inside(pixels.ops.flatMap((entry) => entry.points)), 'pixel coordinates are pulled onto the canvas')
+  g.check(pixels.ops[0].points.every(([x, y]) => x > -60 && y < 572 + 60), 'pixel coordinates past the canvas are cut near the edge', JSON.stringify(pixels.ops[0].points))
 
   const filled = await draw({ strokes: [{ path: '0.2,0.2 q 0.4,0.1 0.6,0.2 l 0.62,1.05 l 0.2,1.04 z', fill: true, size: 20 }] })
   g.check(filled.ops.length === 1 && filled.ops[0].points.length > 10, 'filled path expands', `${filled.ops[0]?.points.length ?? 0} points`)

@@ -58,10 +58,11 @@ export function readView(what, width) {
   if (what === undefined || what === null || what === '' || what === 'glance') return { kind: 'glance', ...view }
   if (what === 'content') return { kind: 'content', ...view }
   const parts = typeof what === 'string' ? what.trim().split(/[\s,;]+/).map(Number) : []
-  if (parts.length !== 4 || !parts.every((value) => Number.isFinite(value) && value >= 0 && value <= 1)) {
+  if (parts.length !== 4 || !parts.every((value) => Number.isFinite(value))) {
     throw new TypeError('a view is "glance" (the whole canvas), "content" (trimmed to what is painted) or an area of four canvas fractions such as "0.2,0.3 0.45,0.55"')
   }
-  return { kind: 'area', area: parts.join(','), ...view }
+  // A corner past the canvas means "to the edge".
+  return { kind: 'area', area: parts.map((value) => Math.min(1, Math.max(0, value))).join(','), ...view }
 }
 
 /** A script that could not be run to the end, with the line it stopped on when known. */

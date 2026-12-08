@@ -30,14 +30,14 @@ const DEBUG_PATH = '/mpx/canvas/debug'
 /**
  * How far past 1 a fraction may slip before it stops looking like one.
  *
- * Every value inside 0-1 is unambiguously a fraction of the canvas; a single value a hair
- * outside (1.02 to run a brush off the edge, -0.01 from a rounding slip) is still a
- * fraction, not a canvas-wide pixel coordinate. Pixels on this canvas run to hundreds, so
- * the band is wide enough to forgive an overshoot and narrow enough to keep every real
- * pixel coordinate on the pixel side.
+ * Every value inside 0-1 is unambiguously a fraction of the canvas, and a shape that runs
+ * off the canvas (a hill down to 1.4, rain from -0.5) is still written in fractions: it is
+ * cut at the edge, not read as pixels. Pixels on this canvas run to hundreds, and a shape
+ * whose every coordinate is under 3 pixels is not a shape, so the band can be this wide
+ * and still keep every real pixel coordinate on the pixel side.
  * @type {number}
  */
-const RATIO_SLACK = 0.25
+const RATIO_SLACK = 2
 /** Whether one number could have been meant as a fraction of the canvas. */
 const withinRatioBand = (value) => Number.isFinite(value) && Math.abs(value) <= 1 + RATIO_SLACK
 /**
@@ -61,6 +61,7 @@ import { polygonFill } from './polygon-fill.js'
 import { applyTaper, ellipseFill, ellipsePath, smoothPoints, wobble } from './stroke-shapes.js'
 import { SCRIPT_STROKE_LIMIT, SCRIPT_VIEW_LIMIT, StrokeScriptError, readView, runStrokeScript } from './stroke-script.js'
 import { closedOutline, parsePath } from './outline-path.js'
+import { clipPath, clipPolygon } from './canvas-clip.js'
 import { LAYER_LIMIT, createLayerStore, isLayerHash, manifestProblem, namesIn, pictureType } from './layer-store.js'
 import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
@@ -1754,7 +1755,7 @@ export function apply(ctx) {
     }
 
     /**
-     * A selection from a closed outline in canvas pixels: pulled onto the canvas, its edge
+     * A selection from a closed outline in canvas pixels: cut to the canvas, its edge
      * given a hand wobble, and scaled to the fractions the panel keeps.
      * @param {number[][]} outline - the vertices, in pixels.
      * @param {number} width - canvas width.
@@ -1763,16 +1764,10 @@ export function apply(ctx) {
      * @returns {{ mask: number[][], pulled: boolean }} the selection, and whether part of it was outside.
      */
     function selectionFrom(outline, width, height, jitter) {
-      let pulled = false
-      // An outline that overshoots the canvas means "to the edge", which is what pulling
-      // it onto the edge already says.
-      const pts = outline.map(([x, y]) => {
-        const bounded = [clampIntoRange(x, 0, width), clampIntoRange(y, 0, height)]
-        if (bounded[0] !== x || bounded[1] !== y) pulled = true
-        return bounded
-      })
-      const area = pts.reduce((sum, p, i) => { const q = pts[(i + 1) % pts.length]; return sum + p[0] * q[1] - p[1] * q[0] }, 0)
-      if (Math.abs(area) < 1) throw Error('The selection must enclose an area.')
+      // An outline that overshoots the canvas is cut at the edge; its shape inside is kept.
+      const pulled = outline.some(([x, y]) => x < 0 || x > width || y < 0 || y > height)
+      const pts = clipPolygon(outline, width, height)
+      if (!pts.length) throw Error(pulled ? 'The selection lies outside the canvas.' : 'The selection must enclose an area.')
       const amount = Math.max(0, Math.min(20, jitter ?? 1))
       const edge = wobble([...pts, pts[0]], amount, false).slice(0, -1)
       if (edge.length > MASK_POINT_LIMIT) throw Error(`the outline came to ${edge.length} points, over the ${MASK_POINT_LIMIT} a selection holds. Use fewer curves or a smaller jitter.`)
@@ -1824,7 +1819,7 @@ export function apply(ctx) {
         } else if (action !== 'clear') return {text:'Expected set, clear or status.'}
         const ok = await dispatchAndWait(sessionId,[{type:'mask',mask}])
         if (!ok || JSON.stringify(snapshots.get(sessionId)?.meta?.mask ?? null)!==JSON.stringify(mask)) return {text:'Selection change not confirmed; inspect canvas_mask status.'}
-        const fixed = pulled ? ' Part of the outline was outside the canvas and was pulled onto the edge.' : ''
+        const fixed = pulled ? ' Part of the outline was outside the canvas and was cut at the edge.' : ''
         return {text: (mask ? 'Selection active. Brush and smudge are clipped to the displayed boundary.' : 'Selection cleared.') + fixed}
       }
     })
@@ -2114,7 +2109,7 @@ export function apply(ctx) {
                 unit: {
                   type: 'string',
                   enum: ['pixels', 'ratio'],
-                  description: 'Force pixels or fractions; rarely needed. A fraction a little past the edge (up to 1.25) is pulled back onto it, so 1.02 safely runs a stroke off the bottom.',
+                  description: 'Force pixels or fractions; rarely needed. Coordinates may run past the canvas in either unit (1.4, -0.2, or pixels beyond the size): the shape is cut at the edge and keeps its form inside.',
                 },
                 usePressure: { type: 'boolean', description: 'Use the per-point pressures even when the panel pen switch is off. Pressure narrows and pales together, so look at what it gives.' },
                 pressureCurve: { type: 'string', description: 'Pressure response: linear, soft, firm (holds width, tapers late) or ink (gives way early).' },
@@ -2274,7 +2269,7 @@ export function apply(ctx) {
         const canvasHeight = Number(canvasMeta.height) || 0
 
         /**
-         * What had to be pulled back into range this call.
+         * What had to be corrected this call.
          *
          * A value that cannot be used as given has two honest answers: refuse the call, or
          * take the nearest legal value and say so. Painting is the point, so it clamps — but
@@ -2282,7 +2277,8 @@ export function apply(ctx) {
          */
         const corrections = []
         const corrected = (note) => { if (!corrections.includes(note)) corrections.push(note) }
-        let pulledPoints = 0
+        // Strokes that lay wholly outside the canvas: cut away to nothing.
+        let outsideStrokes = 0
 
         /**
          * One bounded numeric field, clamped to its range.
@@ -2308,12 +2304,6 @@ export function apply(ctx) {
         const looksLikeFractions = (points) => points.length > 0
           && points.every((point) => withinRatioBand(Number(point?.[0])) && withinRatioBand(Number(point?.[1])))
 
-        /** Pull one coordinate onto the canvas instead of drawing it into nowhere. */
-        const clampToCanvas = (value, limit) => {
-          if (!Number.isFinite(value)) return value
-          if (!Number.isFinite(limit) || limit <= 0) return value
-          return Math.min(limit, Math.max(0, value))
-        }
         /** Pressure outside 0-1 is clamped like any other bounded knob. */
         const clampPressure = (value) => (Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 1)
 
@@ -2323,13 +2313,10 @@ export function apply(ctx) {
           if (shape && shape.length === 4 && shape.every((value) => Number.isFinite(value))) {
             const asRatio = declaredUnit === undefined ? shape.every(withinRatioBand) : declaredUnit
             const maxRadius = Math.max(canvasWidth || 0, canvasHeight || 0) || 0
-            let center = asRatio ? [shape[0] * canvasWidth, shape[1] * canvasHeight] : [shape[0], shape[1]]
+            const center = asRatio ? [shape[0] * canvasWidth, shape[1] * canvasHeight] : [shape[0], shape[1]]
             let radii = asRatio ? [shape[2] * canvasWidth, shape[3] * canvasHeight] : [shape[2], shape[3]]
-            // A centre belongs somewhere on the canvas; a radius only has to be sane, since a
-            // shape larger than the canvas is clipped by the engine anyway.
-            const boundedCenter = [clampToCanvas(center[0], canvasWidth), clampToCanvas(center[1], canvasHeight)]
-            if (boundedCenter[0] !== center[0] || boundedCenter[1] !== center[1]) pulledPoints += 1
-            center = boundedCenter
+            // The centre may lie off the canvas (a sun half below the horizon line): the
+            // part outside is cut later. A radius only has to be sane.
             radii = radii.map((value) => (maxRadius ? Math.min(maxRadius, Math.max(0, value)) : Math.max(0, value)))
             // Not a clip: a soft or wet ellipse keeps its soft edge.
             const { points: fill, size } = ellipseFill(center, radii, stroke?.brushType ?? metaObject.brush?.type)
@@ -2353,16 +2340,17 @@ export function apply(ctx) {
           const asRatio = declared === undefined
             ? points.every((point) => withinRatioBand(point[0]) && withinRatioBand(point[1]))
             : declared
-          // The outline has to end up inside the canvas: a vertex a hair outside is a
-          // deliberate bleed or a slip, and either way it belongs on the edge.
-          return points.map((point) => {
-            const x = asRatio ? point[0] * canvasWidth : point[0]
-            const y = asRatio ? point[1] * canvasHeight : point[1]
-            const bounded = [clampToCanvas(x, canvasWidth), clampToCanvas(y, canvasHeight)]
-            if (bounded[0] !== x || bounded[1] !== y) pulledPoints += 1
-            return bounded
-          })
+          // An outline that runs off the canvas is cut at the edge: what is inside keeps its shape.
+          const pixels = points.map((point) => (asRatio ? [point[0] * canvasWidth, point[1] * canvasHeight] : point))
+          return canvasWidth && canvasHeight ? clipPolygon(pixels, canvasWidth, canvasHeight) : pixels
         }
+        /** How far past the edge a brush of this size still reaches the canvas. */
+        const reachOf = (size) => Math.min(600, Number(size) || Number(metaObject.brush?.size) || 100) * 1.5 + 8
+        /** A brush path cut where it runs off the canvas. */
+        const onCanvas = (points, size) => (canvasWidth && canvasHeight
+          && points.every((point) => Array.isArray(point) && Number.isFinite(point[0]) && Number.isFinite(point[1]))
+          ? clipPath(points, canvasWidth, canvasHeight, reachOf(size))
+          : points)
         // Convert a single closed outline to pixel coordinates before sampling Béziers.
         // Straight segments and the joins between curves keep their authored corners.
         function filledPath(stroke) {
@@ -2393,6 +2381,7 @@ export function apply(ctx) {
         /** Build the pigment path and, for a fill, its pixel-space clipping contour. */
         const planFor = (stroke) => {
           const outline = readPolygon(stroke)
+          if (outline && outline.length < 3) return { points: [] }
           if (outline) {
             // Like an ellipse, the brush follows the shape, not the size asked: a quarter of
             // its narrow side, narrowing further only where the shape does. A thin brush
@@ -2410,15 +2399,13 @@ export function apply(ctx) {
             const x = Number(point?.[0])
             const y = Number(point?.[1])
             if (!Number.isFinite(x) || !Number.isFinite(y)) return point
-            // One rule for both units: a coordinate outside the canvas is pulled back to the
-            // nearest edge rather than drawn where nobody can see it.
-            const px = asRatio ? x * canvasWidth : x
-            const py = asRatio ? y * canvasHeight : y
-            const bounded = [clampToCanvas(px, canvasWidth), clampToCanvas(py, canvasHeight)]
-            if (bounded[0] !== px || bounded[1] !== py) pulledPoints += 1
-            if (Array.isArray(point) && point.length > 2) bounded.push(clampPressure(Number(point[2])))
-            return bounded
+            const placed = [asRatio ? x * canvasWidth : x, asRatio ? y * canvasHeight : y]
+            if (Array.isArray(point) && point.length > 2) placed.push(clampPressure(Number(point[2])))
+            return placed
           })
+          // One rule for both units: where the path runs off the canvas it is cut, as paper
+          // cuts a brush that runs off it. Its shape on the canvas stays as written.
+          points = onCanvas(points, stroke.size)
           // Loose points and generated shapes alike get rounded; a Bézier is already a curve,
           // so it needs no corner cutting, and a shape needs only one light pass.
           const closed = points.length > 2 && points[0][0] === points.at(-1)[0] && points[0][1] === points.at(-1)[1]
@@ -2450,7 +2437,7 @@ export function apply(ctx) {
         const opsFor = (input) => {
           const stroke = { ...input }
           const { points, clip, contour } = planFor(stroke)
-          if (!points.length) return []
+          if (!points.length) { outsideStrokes += 1; return [] }
           // The eraser takes the same shapes a brush does: a filled shape rubs out its
           // inside, a line rubs out a band exactly `size` wide (the brush size if none).
           if (stroke?.tool === 'erase') {
@@ -2476,7 +2463,7 @@ export function apply(ctx) {
           }
           const ops = [fillOp]
           if (contour && stroke.outline) {
-            ops.push({ type:'stroke', points:[...contour, contour[0]], color:stroke.outline.color,
+            ops.push({ type:'stroke', points:onCanvas([...contour, contour[0]], stroke.outline.size), color:stroke.outline.color,
               size:stroke.outline.size, brushType:'circle', strength:100, wetness:0, drip:'off' })
           }
           return ops
@@ -2619,8 +2606,8 @@ export function apply(ctx) {
         const tail = acked ? 'The canvas is updated.' : 'Still painting; call canvas_glance in a moment for the result.'
         // Every clamp that happened along the way, including the ones counted while a
         // polygon or a curve was still being expanded.
-        if (pulledPoints) corrected(`${pulledPoints} point(s) outside the canvas were pulled onto the edge`)
-        const fixed = corrections.length ? ` Corrected to a legal value: ${corrections.join('; ')}.` : ''
+        const fixed = (corrections.length ? ` Corrected to a legal value: ${corrections.join('; ')}.` : '')
+          + (outsideStrokes ? ` ${outsideStrokes} stroke(s) lay wholly outside the canvas and painted nothing.` : '')
         const undo = !strokeOps ? '' : added
           ? ' Undo goes back in steps here: the strokes after a new layer, the layer itself, then the strokes before it.'
           : ' One undo takes the whole call back.'
