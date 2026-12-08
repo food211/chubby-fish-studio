@@ -576,6 +576,9 @@ __MPX_VENDOR__
               const result = applyLayerEdit(controller, op);
               layerResults.push(result);
               if (result.ok) { applied += 1; agentMutated = true; }
+              // A script's own layer step: the strokes after it belong on that layer and
+              // nowhere else, so they are skipped rather than painted on another one.
+              else if (op.required && result.reason !== 'unchanged') layerUnavailable = true;
             } else if (op.type === 'sample') {
               // Answer the host's pixel probe on the channel it is waiting on.
               const colors = controller.api.sample(op.points || []);

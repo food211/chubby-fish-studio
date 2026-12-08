@@ -11877,7 +11877,10 @@ function __mpxBrushView(paint) {
     return { texture: cache(gpu.below, layout.below), opacity: layer.opacity };
 }
 
-const __mpxViewUnit = 9;
+// Its own unit: 8 and 9 belong to the fill clip and the selection (mask-runtime.js),
+// and sharing one with them makes a selection on a push layer read the layers below
+// as its outline.
+const __mpxViewUnit = 10;
 const __mpxOriginalDrawBrush = KMWebGLPainter.prototype.drawBrush;
 KMWebGLPainter.prototype.drawBrush = function (...args) {
     const gl = this.gl;
@@ -13343,6 +13346,9 @@ return {
               const result = applyLayerEdit(controller, op);
               layerResults.push(result);
               if (result.ok) { applied += 1; agentMutated = true; }
+              // A script's own layer step: the strokes after it belong on that layer and
+              // nowhere else, so they are skipped rather than painted on another one.
+              else if (op.required && result.reason !== 'unchanged') layerUnavailable = true;
             } else if (op.type === 'sample') {
               // Answer the host's pixel probe on the channel it is waiting on.
               const colors = controller.api.sample(op.points || []);

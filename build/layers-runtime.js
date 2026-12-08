@@ -584,7 +584,10 @@ function __mpxBrushView(paint) {
     return { texture: cache(gpu.below, layout.below), opacity: layer.opacity };
 }
 
-const __mpxViewUnit = 9;
+// Its own unit: 8 and 9 belong to the fill clip and the selection (mask-runtime.js),
+// and sharing one with them makes a selection on a push layer read the layers below
+// as its outline.
+const __mpxViewUnit = 10;
 const __mpxOriginalDrawBrush = KMWebGLPainter.prototype.drawBrush;
 KMWebGLPainter.prototype.drawBrush = function (...args) {
     const gl = this.gl;

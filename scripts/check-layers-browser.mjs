@@ -637,6 +637,18 @@ try {
   assert.equal(said.text, 'Selection cleared.')
   assert((await brush('#1155cc', 100, [[100, 225], [500, 225]], { size: 30 })).ok)
   assert((await raster(200, 225))[3] > 0)
+  // The same on a layer with paint beneath it: the brush's view of the layers below
+  // must not take the selection's place.
+  const upper = (await state()).active
+  await layersTool([{ action: 'select', layer: base }])
+  assert((await brush('#aa3311', 100, [[100, 520], [500, 520]], { size: 20 })).ok)
+  await layersTool([{ action: 'select', layer: upper }])
+  said = await maskTool({ action: 'set', rect: [200, 460, 400, 500], jitter: 0 })
+  assert(said.text.startsWith('Selection active'), said.text)
+  assert((await brush('#1155cc', 100, [[100, 480], [500, 480]], { size: 20 })).ok)
+  assert((await raster(300, 480))[3] > 0, 'a selection clips on a layer with paint below it')
+  assert.equal((await raster(150, 480))[3], 0)
+  await maskTool({ action: 'clear' })
 
   // A page that hides saves at once instead of after the pause: closing comes next.
   assert(await run(() => pushTestStudio()))
