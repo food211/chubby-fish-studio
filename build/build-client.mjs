@@ -37,7 +37,7 @@ const problems = []
 // commit is refused: the patches that still match would hide the ones that changed
 // meaning. Moving to a newer upstream is a port, done on purpose, that ends by
 // changing this line. An exported copy without git history cannot be checked.
-const UPSTREAM_COMMIT = '0018ff3a7ad70df375af3cf3052231ca6a0b0231'
+const UPSTREAM_COMMIT = '874c420c95921e96759ffbd9e007e260116cbfa1'
 {
   const head = spawnSync('git', ['-C', SRC, 'rev-parse', 'HEAD'], { encoding: 'utf8' })
   const found = head.status === 0 ? head.stdout.trim() : null
@@ -140,6 +140,7 @@ const JS_ORDER = [
   'js/base-painter.js',
   'js/brush-manager.js',
   'js/palette-storage.js',
+  'js/canvas-project.js',
   '@bridge',
   'js/palette-presets.js',
   'js/zoom.js',
@@ -976,39 +977,18 @@ return {
 };
 `
 
-vendor = replaceOnce(vendor, 'gl.shaderSource(shader, source);', 'gl.shaderSource(shader, type === gl.FRAGMENT_SHADER ? __mpxMaskShader(__mpxCoverageShader(source)) : source);', 'paint mask and coverage shaders')
+vendor = replaceOnce(vendor, 'gl.shaderSource(shader, source);', 'gl.shaderSource(shader, type === gl.FRAGMENT_SHADER ? __mpxMaskShader(source) : source);', 'paint mask shaders')
 // The language button is gone from the markup (the host owns the language).
 vendor = replaceOnce(vendor, '    initLangToggle();\n', '', 'language button wiring')
 vendor = replaceOnce(vendor, '        return program;', '        __mpxRegisterMask(gl, program);\n        return program;', 'paint mask uniforms')
-// A smudge with the watercolor tip wets the paper but lays no colour, so the
-// end-of-stroke pass that deposits the brush colour along the wet edge is the
-// brush's alone.
-vendor = replaceOnce(vendor, `        if (painter && currentBrush.type === 'watercolor') {
-            painter._wetIsDrawing = false;`, `        if (painter && currentBrush.type === 'watercolor' && currentStroke.type !== 'smudge') {
-            painter._wetIsDrawing = false;`, 'no colour deposit after a wet smudge')
-// The smudge tool drags paint along the path (__mpxSmudgeAlongPath) instead of
-// re-sampling around each dab, which could not carry paint off a stroke.
-const smudgeTarget = vendor.match(/function smudgeAlongPath\([\s\S]*?\nfunction smudgeAtPoint\([\s\S]*?\n\}\r?\n/)?.[0]?.replaceAll('\r\n', '\n')
-if (!smudgeTarget) problems.push('missing patch target: smudge tool')
-else vendor = replaceOnce(vendor, smudgeTarget, `function smudgeAlongPath(x1, y1, x2, y2) {
-    if (!painter) return;
-    // Pressure is ignored, as before: a steady size and strength keep the drag even.
-    const brushCanvas = currentStrokeBrushCanvas
-        || brushManager.createBrushTexture(Math.max(2, Math.round(brushSize / 2) * 2), currentBrush);
-    return __mpxSmudgeAlongPath(painter, x1, y1, x2, y2, brushSize, smudgeStrength, brushCanvas,
-        currentBrush.type === 'watercolor');
-}
-`, 'smudge tool')
-const legacyRestore = /        const savedDataURL = paletteStorage\.load\(\);[\s\S]*?img\.src = savedDataURL;\s*}/
-const restoreTarget = vendor.match(legacyRestore)?.[0]?.replaceAll('\r\n', '\n')
-if (!restoreTarget) problems.push('missing patch target: initial layer restoration')
-else vendor = replaceOnce(vendor, restoreTarget, '        await __mpxRestoreLayers(painter, __mpxInitialProject);', 'initial layer restoration')
+// Upstream restores its one saved canvas from localStorage; here the layers come from
+// the host, and painting waits for them.
+vendor = replaceOnce(vendor, '        restoreSavedCanvas(painter);\n',
+  '        await __mpxRestoreLayers(painter, __mpxInitialProject);\n', 'initial layer restoration')
 vendor = replaceOnce(vendor, '    mixCanvas.addEventListener(\'pointerdown\', (e) => {',
   '    mixCanvas.addEventListener(\'pointerdown\', (e) => {\n        if (__mpxAgentPainting || (!isEyedropperMode && !__mpxCanPaint())) return;', 'guard active layer for pointer painting')
 vendor = replaceOnce(vendor, '  } else if (type === "importPixelsResult") {',
   '  } else if (type === "importPixelsResult") {\n    if (!__mpxCanPaint() || isDrawing || __mpxAgentPainting) return;', 'guard active layer for imported pixels')
-vendor = replaceOnce(vendor, '    exitRectSelectMode();\n\n    console.log(`[import]',
-  '    painter.pushHistoryFrame();\n    updateHistoryButtons();\n    saveCanvasToStorage();\n    exitRectSelectMode();\n\n    console.log(`[import]', 'commit imported layer pixels')
 vendor = replaceOnce(vendor, `        if (painter) {
             painter.clear(CANVAS_BG);
         }
@@ -1021,10 +1001,10 @@ vendor = replaceOnce(vendor, `        if (painter) {
 // becomes a change notice, and the panel runtime uploads the layers that changed.
 vendor = replaceOnce(vendor, `    _canvasDirty = true;
     _ensureSaveTimer();`, '    __mpxPaintingChanged();', 'saves go to the host')
-vendor = replaceOnce(vendor, `        const dataURL = await painter.toDataURLAsync('image/webp', 1.0);
-        // save() 将配额/权限错误转成 false；保持脏状态，允许下次重试。
-        if (!paletteStorage.save(dataURL)) _canvasDirty = true;`, '        __mpxPaintingChanged();', 'autosave goes to the host')
-vendor = replaceOnce(vendor, "        paletteStorage.save(painter.toDataURL('image/webp', 1.0));", '        __mpxPaintingChanged();', 'unload save goes to the host')
+vendor = replaceOnce(vendor, `        const state = await painter.exportCanvasState();
+        // saveCanvasState() 将配额/权限错误转成 false；保持脏状态，允许下次重试。
+        if (!paletteStorage.saveCanvasState(state)) _canvasDirty = true;`, '        __mpxPaintingChanged();', 'autosave goes to the host')
+vendor = replaceOnce(vendor, '        paletteStorage.saveCanvasState(painter.exportCanvasStateSync());', '        __mpxPaintingChanged();', 'unload save goes to the host')
 vendor = replaceOnce(vendor, 'if (!mixCanvas || !window.painter) {', 'if (!mixCanvas || !painter) {', 'panel-local painter resize')
 vendor = replaceOnce(vendor, '                    _commitResize(neededLogical);',
   '                    container.style.maxWidth = needed + "px";', 'keep zoom layout from resizing layer bitmaps')
@@ -1035,7 +1015,7 @@ vendor = replaceOnce(vendor, `    const tick = () => {
             FrameScheduler.unregister(taskName);`, `    const tick = () => {
         if (this._disposed || layerGeneration !== this._mpxLayers?.generation) {
             FrameScheduler.unregister(taskName);`, 'cancel delayed deposit after changing layers')
-const resizeTarget = vendor.match(/    const oldPixels = painter\.readPixelRegion\(0, 0, oldW, oldH\);[\s\S]*?const newPixels = dstCtx\.getImageData\(0, 0, newCanvasW, newCanvasH\)\.data;/)?.[0]?.replaceAll('\r\n', '\n')
+const resizeTarget = vendor.match(/    const oldPixels = painter\.readPixelRegion\(0, 0, oldW, oldH\);[\s\S]*?    if \(!paperUnder\) composeOnPaper\(newPixels\);/)?.[0]?.replaceAll('\r\n', '\n')
 if (!resizeTarget) problems.push('missing patch target: layer raster resize')
 else vendor = replaceOnce(vendor, resizeTarget, `    __mpxCaptureLayer(painter);
     const layerState = painter._mpxLayers;

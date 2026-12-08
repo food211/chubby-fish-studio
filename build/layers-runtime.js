@@ -1,193 +1,7 @@
-// Paint passes edit straight RGBA in the active texture pair. Paper is introduced
-// only by the final display pass, after all pigment layers have been combined.
-function __mpxCoverageShader(source) {
-    if (source.includes('vec3 km_mix(') && source.includes('uniform sampler2D u_canvasTexture;')) {
-        const patched = source
-            .replace('vec3 sampleSmudgeColor(', 'vec4 sampleSmudgeColor(')
-            .replace(/vec3 (s0?) = texture\(u_canvasTexture, (uv0?)\)\.rgb;/g,
-                'vec4 $1 = texture(u_canvasTexture, $2);')
-            .replace(/colorness\((s0?)\)/g, '$1.a')
-            .replace(/col \+= (s0?) \*/g, 'col += $1.rgb *')
-            .replace(/if \(totalW < 0\.001\) return vec3\(1\.0\);[^\n]*\n\s*return col \/ totalW;/,
-                'return vec4(col / max(totalW, 0.001), totalW);')
-            .replace(/vec3 activeColor = \(u_isSmudge[\s\S]*?: u_brushColor\.rgb;/, `
-            vec4 pigment = u_isSmudge > 0.5
-                ? sampleSmudgeColor(v_canvasCoord, u_smudgeSampleRadius, u_smudgeAngle)
-                : vec4(u_brushColor.rgb, 1.0);
-            vec3 activeColor = pigment.rgb;`)
-            .replace('outColor = vec4(clamp(finalColor, 0.0, 1.0), 1.0);', `
-            float strength = u_isWatercolor > 0.5
-                ? max(0.906 * effectiveMixStrength, 0.77 * pow(0.3, 1.5))
-                : effectiveMixStrength;
-            float coverage = clamp(aBrush * pigment.a * strength, 0.0, 1.0);
-            if (coverage <= 0.0) discard;
-            float alpha = coverage + canvasColor.a * (1.0 - coverage);
-            // The existing same-layer KM result applies where pigment already
-            // exists. Newly covered area contributes the source pigment alone.
-            vec3 rgb = clamp(mix(activeColor, finalColor, canvasColor.a / alpha), 0.0, 1.0);
-            float layerAlpha = coverage + mpxLayer.a * (1.0 - coverage);
-            if (u_mpxView) {
-                // canvasColor and rgb are what the layers show: store the colour that,
-                // laid plainly over the layers below, shows rgb.
-                float opacity = max(u_mpxOpacity, 0.0001);
-                vec4 baked = mpxBake(texture(u_mpxBelow, canvasUV), rgb, alpha, layerAlpha * opacity);
-                outColor = vec4(baked.rgb, min(baked.a / opacity, 1.0));
-            } else outColor = vec4(rgb, layerAlpha);`)
-            .replaceAll('texture(u_canvasTexture, ', 'mpxView(');
-        const canvasRead = 'vec4 canvasColor = mpxView(canvasUV);';
-        if (!patched.includes(canvasRead) || !patched.includes('mpxBake(') || !patched.includes('vec4 sampleSmudgeColor('))
-            throw new Error('Brush shader no longer matches the layer view patch');
-        const brushCoverage = 'float aBrush = radialFalloff * brushAlpha;';
-        const outsideTip = 'if (brushAlpha < 0.01) discard;';
-        if (!patched.includes(brushCoverage) || !patched.includes(outsideTip))
-            throw new Error('Brush shader no longer matches the smudge patch');
-        return patched
-            // The wet flow covers the canvas, not a brush tip.
-            .replace(outsideTip, 'if (brushAlpha < 0.01 && !u_mpxFlow) discard;')
-            .replace(canvasRead, canvasRead + '\n            vec4 mpxLayer = texture(u_canvasTexture, canvasUV);')
-            .replace(brushCoverage, brushCoverage + `
-            if (u_mpxSmear) {
-                // Smudge drags paint: each dab takes the paint one step behind it and
-                // mixes it into what lies under the brush. Paint and coverage travel
-                // together, so dragging out of a stroke carries the stroke along and
-                // dragging bare paper in thins it.
-                vec2 pull = u_mpxSmearStep;
-                float flow = 1.0;
-                vec4 here = mpxView(canvasUV);
-                if (u_mpxFlow) {
-                    // Wet flow, run over the whole canvas each frame while the paper
-                    // dries: paint moves a little where the paper is wet, more the
-                    // wetter it is, unevenly as paper fibres take water. Each pixel
-                    // pulls from its own direction, and only from paper that is wet too.
-                    float wetHere = texture(u_wetHeatmap, canvasUV).r;
-                    if (wetHere < 0.02) discard;
-                    // The frame sets the direction; a pixel only leans off it a little and
-                    // the fibre varies smoothly, so the grain stays fine, not speckled.
-                    // The grain belongs to paint soaking into paper: inside full-bodied
-                    // paint the pixels flow together, or the mix shimmers as it settles.
-                    float grain = 1.0 - smoothstep(0.5, 0.95, here.a);
-                    float turn = (mpxHash(floor(v_canvasCoord)) - 0.5) * 1.6 * grain;
-                    float fibre = mix(0.5, mpxNoise(v_canvasCoord / 5.0), grain);
-                    float c = cos(turn), s = sin(turn);
-                    pull = vec2(c * pull.x - s * pull.y, s * pull.x + c * pull.y) * mix(0.7, 1.3, fibre);
-                    vec2 wetUV = (v_canvasCoord - pull) / u_resolution;
-                    wetUV.y = 1.0 - wetUV.y;
-                    float wetThere = texture(u_wetHeatmap, clamp(wetUV, 0.0, 1.0)).r;
-                    flow = smoothstep(0.02, 0.2, wetHere) * step(0.02, wetThere) * mix(0.7, 1.3, fibre);
-                }
-                vec2 sourceUV = (v_canvasCoord - pull) / u_resolution;
-                sourceUV.y = 1.0 - sourceUV.y;
-                bool inside = sourceUV == clamp(sourceUV, 0.0, 1.0);
-                vec4 carried = inside ? mpxView(sourceUV) : here;
-                // Paint pushed into thinner paint or bare paper spreads thin as it goes,
-                // so a push fades out instead of running on. Within paint as thick as
-                // itself nothing is lost, and paper dragged in thins as before.
-                // Wet paint thins by the hop instead: paint arrives at a share of what
-                // its neighbour holds, so it settles into a halo that pales outwards
-                // however long the paper stays wet.
-                if (carried.a > here.a) carried.a = u_mpxSmearWet
-                    ? max(here.a, carried.a * u_mpxSmearKeep)
-                    : here.a + (carried.a - here.a) * u_mpxSmearKeep;
-                vec4 layer = texture(u_canvasTexture, canvasUV);
-                vec4 layerSource = inside ? texture(u_canvasTexture, sourceUV) : layer;
-                // A clean brush pushes with its whole face, easing off only near the rim;
-                // the tip texture decides where bristles touch.
-                float face = 1.0 - smoothstep(0.6, 1.0, distToCenter / max(u_brushRadius, 0.0001));
-                // A wet tip has no dry bristles to streak with.
-                float touch = u_mpxSmearWet ? 1.0 : brushAlpha;
-                float k = clamp((u_mpxFlow ? flow : touch * face) * u_mpxSmearRate, 0.0, 1.0);
-                // Water carries a little paint out of thick paint into wet paper, but
-                // thick paint is a store: the thinner paint or paper beside it barely
-                // washes it out. That holds for how much paint there is only: colours
-                // below still mix both ways by the amounts present, or a hard one-way
-                // edge forms wherever two colours differ slightly in body.
-                float thin = u_mpxSmearWet && carried.a < here.a ? k * 0.12 : k;
-                float alpha = mix(here.a, carried.a, thin);
-                float layerAlpha = mix(layer.a, layerSource.a, layerSource.a < layer.a ? thin : k);
-                if (alpha <= 0.0 && layer.a <= 0.0) discard;
-                // Each paint mixes in proportion to how much of it there is.
-                float incoming = k * carried.a;
-                float share = incoming / max(incoming + (1.0 - k) * here.a, 0.0001);
-                // KM through the LUT does not return a colour mixed with itself exactly;
-                // a drag runs a hundred dabs over the same pixels, so near-equal colours
-                // mix plainly and only distinct ones go through KM.
-                vec3 rgb = mix(here.rgb, carried.rgb, share);
-                float distinct = smoothstep(0.02, 0.08, distance(here.rgb, carried.rgb));
-                if (distinct > 0.0 && share > 0.0001 && share < 0.9999)
-                    rgb = mix(rgb, km_mix(here.rgb, carried.rgb, share), distinct);
-                if (u_mpxView) {
-                    // Paint dragged off the layers below lands on this layer: it takes
-                    // the coverage that, over below, gives the coverage shown, so the
-                    // dragged paint keeps its own colour rather than a thinner, darker one.
-                    float opacity = max(u_mpxOpacity, 0.0001);
-                    vec4 below = texture(u_mpxBelow, canvasUV);
-                    float needed = clamp((alpha - below.a) / max(1.0 - below.a, 0.0001), 0.0, 1.0);
-                    vec4 baked = mpxBake(below, rgb, alpha, max(layerAlpha * opacity, needed));
-                    outColor = vec4(baked.rgb, min(baked.a / opacity, 1.0));
-                } else outColor = vec4(rgb, alpha);
-                return;
-            }`)
-            // Smudge sampling reads the view and precedes km_mix, hence the prototype.
-            .replace('vec4 sampleSmudgeColor(', `
-        vec3 km_mix(vec3 c1, vec3 c2, float t);
-        uniform sampler2D u_mpxBelow;
-        uniform bool u_mpxView;
-        uniform float u_mpxOpacity;
-        uniform bool u_mpxSmear;
-        uniform vec2 u_mpxSmearStep;
-        uniform float u_mpxSmearRate;
-        uniform float u_mpxSmearKeep;
-        uniform bool u_mpxSmearWet;
-        uniform bool u_mpxFlow;
-        float mpxHash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
-        float mpxNoise(vec2 p) {
-            vec2 i = floor(p), f = fract(p);
-            f = f * f * (3.0 - 2.0 * f);
-            return mix(mix(mpxHash(i), mpxHash(i + vec2(1.0, 0.0)), f.x),
-                mix(mpxHash(i + vec2(0.0, 1.0)), mpxHash(i + vec2(1.0, 1.0)), f.x), f.y);
-        }
-        ${__mpxCompositeGLSL}
-        vec4 mpxView(vec2 uv) {
-            vec4 layer = texture(u_canvasTexture, uv);
-            if (!u_mpxView) return layer;
-            return mpxComposite(texture(u_mpxBelow, uv), layer, layer.a * u_mpxOpacity, 0);
-        }
-        // Colour and coverage that, laid plainly over below and then paper, show what
-        // (rgb, alpha) shows over paper. "Over" is linear, so this is exact where it
-        // can be: coverage starts at the stroke's own (e0) and rises only as far as
-        // needed to darken a channel to what the stroke shows. It never rises to
-        // lighten: where the stroke thins the paint (lower alpha than below), this
-        // layer cannot take paint off the layers under it, and covering them with
-        // pale paint instead would turn into white pigment the next dab mixes in.
-        vec4 mpxBake(vec4 below, vec3 rgb, float alpha, float e0) {
-            if (below.a <= 0.0) return vec4(rgb, e0);
-            vec3 shown = mix(vec3(1.0), rgb, alpha);
-            vec3 under = mix(vec3(1.0), below.rgb, below.a);
-            vec3 down = mix(vec3(0.0), 1.0 - shown / max(under, 0.0001), step(shown + 0.00001, under));
-            float e = clamp(max(e0, max(down.r, max(down.g, down.b))), 0.0, 1.0);
-            if (e <= 0.0) return vec4(rgb, 0.0);
-            return vec4(clamp((shown - under * (1.0 - e)) / e, 0.0, 1.0), e);
-        }
-        vec4 sampleSmudgeColor(`);
-    }
-    if (source.includes('vec3 deposited = mix(canvas.rgb')) {
-        return source.replace('outColor = vec4(outRGB, 1.0);',
-            'if (canvas.a <= 0.0) discard; outColor = vec4(outRGB, canvas.a);');
-    }
-    if (source.includes('vec3 nColor = texture(u_canvas, sampleUV).rgb')) {
-        // Diffuse premultiplied color and coverage together, then store straight RGBA.
-        return source
-            .replace('vec3 nColor = texture(u_canvas, sampleUV).rgb;',
-                'vec4 nColor = texture(u_canvas, sampleUV); nColor.rgb *= nColor.a;')
-            .replace(/vec3 (gradColor|flatColor) = vec3\(0\.0\);/g, 'vec4 $1 = vec4(0.0);')
-            .replace('vec3 outRGB = myColor.rgb;', 'vec4 outPigment = vec4(myColor.rgb * myColor.a, myColor.a);')
-            .replace(/vec3 (gradAvg|flatAvg) =/g, 'vec4 $1 =')
-            .replaceAll('outRGB = mix(outRGB,', 'outPigment = mix(outPigment,')
-            .replace('outColor = vec4(outRGB, myColor.a);',
-                'outColor = vec4(outPigment.rgb / max(outPigment.a, 0.0001), outPigment.a);');
-    }
-    return source;
-}
+// The pigment engine (straight RGBA with coverage, paper laid only when shown, the
+// smudge that drags paint, the wet smudge and its flow) is upstream's. This file adds
+// the layers: the stack, its compositing, the brush's view of the layers below
+// (upstream's u_kmView hook), history, and saving.
 
 // LAYER_LIMIT in layer-store.js, filled in by build-client.mjs.
 const __mpxLayerLimit = __MPX_LAYER_LIMIT__;
@@ -201,12 +15,9 @@ let __mpxRestoringLayers = false;
 // Layer panel and host sync both follow layer changes.
 const __mpxLayerListeners = new Set();
 const __mpxOnLayers = () => { for (const listener of __mpxLayerListeners) listener(); };
-const __mpxOriginalFlush = BaseWebGLPainter.prototype.flush;
+const __mpxOriginalFlushNow = BaseWebGLPainter.prototype.flushNow;
 const __mpxOriginalRead = BaseWebGLPainter.prototype.readPixelRegion;
 const __mpxOriginalDispose = BaseWebGLPainter.prototype.dispose;
-const __mpxOriginalSetupTextures = BaseWebGLPainter.prototype.setupTextures;
-// The plain painter blits synchronously; the layered one overrides both below.
-BaseWebGLPainter.prototype.flushNow = function () { this.flush(); };
 
 function __mpxBlankLayer() {
     const id = ++__mpxLayerSequence;
@@ -219,9 +30,10 @@ function __mpxBlankLayer() {
 //           layer keeps the resulting colours, laid over them plainly;
 //   km      painted on its own, its pigment mixed into them by KM when shown;
 //   normal and the blend modes: painted on its own, combined in RGB when shown.
-const __mpxBlendModes = ['multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn',
-    'hard-light', 'soft-light', 'difference', 'exclusion', 'add', 'hue', 'saturation', 'color', 'luminosity'];
-const __mpxMixModes = ['push', 'km', 'normal', ...__mpxBlendModes];
+// Upstream owns the lists: the composite shader (KM_COMPOSITE_GLSL) numbers its
+// blend modes in this order.
+const __mpxBlendModes = CanvasProject.BLEND_MODES;
+const __mpxMixModes = CanvasProject.MIX_MODES;
 // Older files and builds set these; a layer keeps them, but the panel and the agent
 // can no longer choose them.
 const __mpxLegacyMixModes = ['km', 'normal'];
@@ -516,17 +328,6 @@ function __mpxEditLayers(action, id, value) {
 }
 
 Object.assign(KMWebGLPainter.prototype, {
-    setupTextures() {
-        __mpxOriginalSetupTextures.call(this);
-        const gl = this.gl;
-        // Straight RGBA must be sampled together. Linear sampling would pull
-        // invisible RGB into smudge and diffusion samples at transparent edges.
-        for (const texture of [this.textures.canvas, this.textures.temp]) {
-            gl.bindTexture(gl.TEXTURE_2D, texture);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-        }
-    },
     pushHistoryFrame() { __mpxSaveLayerFrame(this, true); },
     clearHistory() {
         if (this._mpxLayers) { this._mpxLayers.frames = []; this._mpxLayers.step = -1; }
@@ -555,8 +356,6 @@ Object.assign(KMWebGLPainter.prototype, {
         const gpu = this._mpxLayerGpu;
         if (gpu) {
             const gl = this.gl;
-            if (this._mpxFlushFrame) cancelAnimationFrame(this._mpxFlushFrame);
-            this._mpxFlushFrame = 0;
             [...gpu.targets, gpu.below, gpu.above].forEach(({ framebuffer, texture }) => { gl.deleteFramebuffer(framebuffer); gl.deleteTexture(texture); });
             gpu.cached.forEach(({ texture }) => gl.deleteTexture(texture));
             gl.deleteProgram(gpu.program);
@@ -575,67 +374,9 @@ function __mpxModeCode(mix) {
     return 2 + index;
 }
 
-// One layer over another. `a` is the upper layer's coverage after its opacity.
-// Mode 1 (KM) deposits the way a brush does on its own layer: coverage a mixes the
-// upper pigment into the lower by KM, and where paper still showed the upper
-// pigment lands alone. Modes 2+ blend as in Photoshop or Procreate with the paper
-// as the bottom layer: the backdrop is what shows over paper, and the stored result
-// is the colour that, laid over paper at the usual coverage, shows the blend.
-// Needs km_mix in scope.
-const __mpxCompositeGLSL = `
-        float mpxLum(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
-        vec3 mpxSetLum(vec3 c, float l) {
-            c += l - mpxLum(c);
-            float y = mpxLum(c), n = min(c.r, min(c.g, c.b)), x = max(c.r, max(c.g, c.b));
-            if (n < 0.0) c = y + (c - y) * y / (y - n);
-            if (x > 1.0) c = y + (c - y) * (1.0 - y) / (x - y);
-            return c;
-        }
-        float mpxSat(vec3 c) { return max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b)); }
-        vec3 mpxSetSat(vec3 c, float s) {
-            float n = min(c.r, min(c.g, c.b)), x = max(c.r, max(c.g, c.b));
-            return x > n ? (c - n) * s / (x - n) : vec3(0.0);
-        }
-        vec3 mpxHardLight(vec3 b, vec3 s) {
-            return mix(b * 2.0 * s, b + (2.0 * s - 1.0) - b * (2.0 * s - 1.0), step(0.5, s));
-        }
-        vec3 mpxBlend(int mode, vec3 b, vec3 s) {
-            switch (mode) {
-                case 2: return b * s;
-                case 3: return b + s - b * s;
-                case 4: return mpxHardLight(s, b);
-                case 5: return min(b, s);
-                case 6: return max(b, s);
-                case 7: return mix(min(vec3(1.0), b / max(1.0 - s, 0.00001)), vec3(0.0), step(b, vec3(0.0)));
-                case 8: return mix(1.0 - min(vec3(1.0), (1.0 - b) / max(s, 0.00001)), vec3(1.0), step(1.0, b));
-                case 9: return mpxHardLight(b, s);
-                case 10: {
-                    vec3 d = mix(sqrt(b), ((16.0 * b - 12.0) * b + 4.0) * b, step(b, vec3(0.25)));
-                    return mix(b + (2.0 * s - 1.0) * (d - b), b - (1.0 - 2.0 * s) * b * (1.0 - b), step(s, vec3(0.5)));
-                }
-                case 11: return abs(b - s);
-                case 12: return b + s - 2.0 * b * s;
-                case 13: return min(b + s, vec3(1.0));
-                case 14: return mpxSetLum(mpxSetSat(s, mpxSat(b)), mpxLum(b));
-                case 15: return mpxSetLum(mpxSetSat(b, mpxSat(s)), mpxLum(b));
-                case 16: return mpxSetLum(s, mpxLum(b));
-                case 17: return mpxSetLum(b, mpxLum(s));
-            }
-            return s;
-        }
-        vec4 mpxComposite(vec4 below, vec4 above, float a, int mode) {
-            float b = below.a;
-            float alpha = a + b * (1.0 - a);
-            if (alpha <= 0.0) return vec4(0.0);
-            if (mode == 1 && a > 0.0 && b > 0.0 && any(notEqual(above.rgb, below.rgb)))
-                return vec4(mix(above.rgb, km_mix(below.rgb, above.rgb, a), b / alpha), alpha);
-            if (mode >= 2 && a > 0.0) {
-                vec3 backdrop = mix(vec3(1.0), below.rgb, b);
-                vec3 shown = mix(backdrop, clamp(mpxBlend(mode, backdrop, above.rgb), 0.0, 1.0), a);
-                return vec4(clamp((shown - (1.0 - alpha)) / alpha, 0.0, 1.0), alpha);
-            }
-            return vec4((above.rgb * a + below.rgb * b * (1.0 - a)) / alpha, alpha);
-        }`;
+// One layer over another is upstream's kmComposite (KM_COMPOSITE_GLSL in
+// km-painter.js): mode 0 plain "over", 1 KM, 2+ the RGB blend modes with the paper
+// as the bottom layer. It needs km_mix in scope.
 
 function __mpxLayerGPU(paint) {
     if (paint._mpxLayerGpu) return paint._mpxLayerGpu;
@@ -664,8 +405,8 @@ function __mpxLayerGPU(paint) {
                 return;
             }
             vec4 above = texelFetch(u_above, p, 0);
-            color = mpxComposite(below, above, above.a * u_opacity, u_mode);
-        }`.replace('void main()', __mpxCompositeGLSL + '\n        void main()'));
+            color = kmComposite(below, above, above.a * u_opacity, u_mode);
+        }`.replace('void main()', KM_COMPOSITE_GLSL + '\n        void main()'));
     if (!vs || !fs) throw new Error('Layer compositor shader compilation failed');
     const program = paint.createProgram(vs, fs);
     gl.deleteShader(vs);
@@ -822,28 +563,18 @@ function __mpxComposite(paint) {
     bind(0, gl.TEXTURE_2D, null);
 }
 
-// Painting asks for a flush after every pointer event and wet-paint tick, often
-// several per display frame, and only the last one is ever seen. So the layer
-// composite runs at most once per frame; readers that need pixels now use flushNow.
-KMWebGLPainter.prototype.flush = function () {
-    if (!this._mpxLayers || !this.textures.lut) return __mpxOriginalFlush.call(this);
-    if (this._mpxFlushFrame) return;
-    this._mpxFlushFrame = requestAnimationFrame(() => {
-        this._mpxFlushFrame = 0;
-        if (this._mpxLayers && this.gl && !this.gl.isContextLost()) __mpxComposite(this);
-    });
-};
-
+// Upstream's flush already runs at most once per frame and ends in flushNow, which
+// here shows the whole stack instead of the one texture being painted.
 KMWebGLPainter.prototype.flushNow = function () {
-    if (this._mpxFlushFrame) cancelAnimationFrame(this._mpxFlushFrame);
-    this._mpxFlushFrame = 0;
-    if (!this._mpxLayers || !this.textures.lut) return __mpxOriginalFlush.call(this);
+    if (!this._mpxLayers || !this.textures.lut) return __mpxOriginalFlushNow.call(this);
+    if (this._flushFrame) cancelAnimationFrame(this._flushFrame);
+    this._flushFrame = 0;
     __mpxComposite(this);
 };
 
 // On a push layer the brush sees the visible layers below together with its own:
 // it mixes and smears exactly as on a single canvas, then stores on its layer the
-// colour that, laid over them, shows that result (mpxBake in the brush shader).
+// colour that, laid over them, shows that result (kmBake in the brush shader).
 function __mpxBrushView(paint) {
     if (!paint._mpxLayers || !paint.textures.lut) return null;
     const layout = __mpxLayout(paint);
@@ -857,31 +588,19 @@ const __mpxViewUnit = 9;
 const __mpxOriginalDrawBrush = KMWebGLPainter.prototype.drawBrush;
 KMWebGLPainter.prototype.drawBrush = function (...args) {
     const gl = this.gl;
-    // args[15] marks the watercolor brush, args[10] its own smudge pass. This runs a
-    // pass of its own, so it comes before any brush-program state is set below.
-    if (args[15] && !args[10]) __mpxWashTurn(this, args[0], args[1], args[2]);
     const view = __mpxBrushView(this);
     if (this._mpxViewProgram !== this.program) {
         const at = name => gl.getUniformLocation(this.program, name);
-        this._mpxViewLoc = { on: at('u_mpxView'), below: at('u_mpxBelow'), opacity: at('u_mpxOpacity'),
-            smear: at('u_mpxSmear'), smearStep: at('u_mpxSmearStep'), smearRate: at('u_mpxSmearRate'),
-            smearKeep: at('u_mpxSmearKeep'), smearWet: at('u_mpxSmearWet'), flow: at('u_mpxFlow') };
-        if (!this._mpxViewLoc.on || !this._mpxViewLoc.smear || !this._mpxViewLoc.smearKeep || !this._mpxViewLoc.smearWet)
+        this._mpxViewLoc = { on: at('u_kmView'), below: at('u_kmBelow'), opacity: at('u_kmOpacity') };
+        // A missing uniform is ignored by GL: the brush would quietly paint on its own
+        // layer as if nothing lay below.
+        if (!this._mpxViewLoc.on || !this._mpxViewLoc.below || !this._mpxViewLoc.opacity)
             throw new Error('Brush shader lacks the layer view');
         this._mpxViewProgram = this.program;
     }
     const loc = this._mpxViewLoc;
     gl.useProgram(this.program);
     gl.uniform1i(loc.on, view ? 1 : 0);
-    const smear = this._mpxSmear;
-    gl.uniform1i(loc.smear, smear ? 1 : 0);
-    gl.uniform1i(loc.flow, smear?.flow ? 1 : 0);
-    if (smear) {
-        gl.uniform2f(loc.smearStep, smear.x, smear.y);
-        gl.uniform1f(loc.smearRate, smear.rate);
-        gl.uniform1f(loc.smearKeep, smear.keep);
-        gl.uniform1i(loc.smearWet, smear.wet ? 1 : 0);
-    }
     if (!view) return __mpxOriginalDrawBrush.apply(this, args);
     gl.uniform1i(loc.below, __mpxViewUnit);
     gl.uniform1f(loc.opacity, view.opacity);
@@ -898,139 +617,6 @@ KMWebGLPainter.prototype.drawBrush = function (...args) {
         gl.activeTexture(unit);
         gl.useProgram(this.program);
         gl.uniform1i(loc.on, 0);
-    }
-};
-
-// The smudge tool. Dabs sit a few pixels apart; each takes a share `rate` of the
-// paint one step back into the paint under it (the brush shader's u_mpxSmear
-// branch). A pixel sees footprint/step dabs while the brush passes, so one pass
-// moves its paint about footprint × rate along, mixing it into what it meets on the
-// way: rate is how far a pass pushes, as a share of the brush, whatever the spacing.
-// Paint pushed onto thinner paint or bare paper also thins out over about `spread`,
-// so every push dies out. Strength 0..100 lengthens both.
-// The brush tip turns with the drag, so a textured tip keeps each bristle on its
-// own line and leaves streaks; a round tip smears evenly. A wet (watercolor) tip
-// neither streaks nor pushes: its dabs each pull a short way from a different
-// side, turning by the golden angle, so over a pass the colour under the brush
-// runs out softly in all directions and mixes as it meets, as wet paint does.
-function __mpxSmudgeAlongPath(paint, x1, y1, x2, y2, size, strength, brushCanvas, wet = false) {
-    if (!(paint instanceof KMWebGLPainter)) throw new Error('Smudge needs the KM painter');
-    const dx = x2 - x1, dy = y2 - y1;
-    const distance = Math.hypot(dx, dy);
-    if (!distance) return null;
-    const footprint = size * 2;
-    const spacing = Math.max(1, footprint * (wet ? 0.02 : 0.04));
-    const steps = Math.ceil(distance / spacing);
-    const step = { x: dx / steps, y: dy / steps };
-    const travel = Math.hypot(step.x, step.y);
-    const amount = Math.min(Math.max(strength, 0), 100) / 100;
-    const rate = 0.15 + 0.65 * amount;
-    const spread = footprint * (0.2 + 0.6 * amount) * (wet ? 1.5 : 1);
-    const keep = Math.exp(-travel / spread);
-    const angle = Math.atan2(dy, dx);
-    // Running in place covers no ground, so unlike a push it must count each dab
-    // for the distance it stands for to come out the same however finely stepped.
-    const run = footprint * 0.07;
-    const wetRate = 1 - Math.pow(1 - rate, travel / (footprint * 0.04));
-    let rect = null;
-    try {
-        for (let index = 1; index <= steps; index++) {
-            if (wet) {
-                const turn = (paint._mpxSmearTurn = (paint._mpxSmearTurn || 0) + 1) * 2.399963;
-                paint._mpxSmear = { x: Math.cos(turn) * run, y: Math.sin(turn) * run, rate: wetRate, keep: 0.93, wet };
-            } else paint._mpxSmear = { ...step, rate, keep, wet };
-            const x = x1 + step.x * index, y = y1 + step.y * index;
-            const dirty = paint.drawBrush(x, y, footprint,
-                { r: 0, g: 0, b: 0 }, brushCanvas, true, { x: 0, y: 0 }, 0, false, 1.0, false, 0, 0, angle);
-            if (dirty) rect = rect ? unionDirtyRect(rect, dirty) : dirty;
-            // Water soaks out past the tip, so the wet patch is wider than the brush.
-            if (wet) __mpxWetPaper(paint, x, y, footprint * 1.6, brushCanvas);
-        }
-    } finally {
-        paint._mpxSmear = null;
-    }
-    return rect;
-}
-
-// A wet smudge wets the paper as the watercolor brush does, so the paint already
-// there bleeds through the wet area over the following frames (the painter's own
-// wet-paper passes). It adds no colour: _wetIsDrawing stays off, which is what
-// gates the brush-colour passes, and endStroke skips the colour deposit for smudge.
-function __mpxWetPaper(paint, x, y, size, brushCanvas) {
-    if (paint._mpxSmudgeStart) {
-        paint._mpxSmudgeStart = false;
-        paint.clearWetHeatmap();
-        paint.clearDepositHeatmap();
-        paint._wetHeatFrames = 0;
-        paint._wetHeatCap = undefined;
-        paint._wetPaperActive = true;
-        paint._wetIsDrawing = false;
-        // The bleed pass runs only while a wet colour is set; it never reads it.
-        paint._wetColor = paint._wetColor || { r: 0, g: 0, b: 0 };
-        paint._mpxWetSmudge = true;
-        paint.startHeatmapFadeOut();
-    }
-    if (paint._wetHeatCap === undefined) paint._wetHeatCap = paint._wetHeatCapBase ?? WET_HEAT_CAP_STEP;
-    paint.updateWetHeatmap(x, y, size, brushCanvas, true);
-}
-
-// The painter's per-frame bleed only evens out the watercolor brush's dots; what
-// spreads that brush's colour is the colour it keeps laying into the wet area. A
-// smudge lays none, so while its water dries the paint already there flows instead:
-// one pass over the canvas per frame through the smudge branch of the brush shader
-// (u_mpxFlow), which moves and KM-mixes paint wherever the wet map says it is wet.
-// The wet map itself, its spreading and drying, stay the painter's.
-const __mpxOriginalWetBleed = KMWebGLPainter.prototype._applyWetBleed;
-KMWebGLPainter.prototype._applyWetBleed = function () {
-    if (!this._mpxWetSmudge) return __mpxOriginalWetBleed.call(this);
-    if (!this.lastBrushCanvas) return;
-    const turn = (this._mpxSmearTurn = (this._mpxSmearTurn || 0) + 1) * 2.399963;
-    const reach = 6 * (this._wetSizeScale ?? 1);
-    const { width, height } = this.canvas;
-    this._mpxSmear = { x: Math.cos(turn) * reach, y: Math.sin(turn) * reach, rate: 0.6, keep: 0.9, wet: true, flow: true };
-    try {
-        this.drawBrush(width / 2, height / 2, 2 * Math.max(width, height), { r: 0, g: 0, b: 0 }, this.lastBrushCanvas, true);
-    } finally {
-        this._mpxSmear = null;
-    }
-};
-
-// The watercolor brush lays less paint where its own stroke has wetted the paper,
-// which keeps one pass even. But at that reduced share KM lets a dark colour over a
-// light one advance by under a percent a dab, so scrubbing a dark wash back and
-// forth stalled while lifting the pen (which dries the map) did not. A stroke that
-// doubles back is a new pass over the paper: drying the wet map at the turn lets it
-// lay paint as a fresh stroke would. Painting on in one direction is untouched.
-function __mpxWashTurn(paint, x, y, size) {
-    const wash = paint._mpxWash;
-    if (!wash) { paint._mpxWash = { x, y, hx: 0, hy: 0, run: 0, back: 0 }; return; }
-    const dx = x - wash.x, dy = y - wash.y, moved = Math.hypot(dx, dy);
-    if (!moved) return;
-    wash.x = x; wash.y = y;
-    if (!wash.hx && !wash.hy) { wash.hx = dx / moved; wash.hy = dy / moved; wash.run = moved; return; }
-    if ((dx * wash.hx + dy * wash.hy) / moved > -0.5) { wash.run += moved; wash.back = 0; return; }
-    // Hand tremor reverses for a pixel or two; a turn has gone somewhere and keeps going.
-    wash.back += moved;
-    if (wash.run < size * 0.5 || wash.back < size * 0.2) return;
-    paint._decayWetHeatmap((paint._wetHeatCap ?? WET_HEAT_CAP_STEP) * 0.8);
-    Object.assign(wash, { hx: dx / moved, hy: dy / moved, run: wash.back, back: 0 });
-}
-
-const __mpxOriginalSmudgeSnapshot = KMWebGLPainter.prototype.captureSmudgeSnapshot;
-KMWebGLPainter.prototype.captureSmudgeSnapshot = function () {
-    this._mpxSmudgeStart = true;
-    return __mpxOriginalSmudgeSnapshot.call(this);
-};
-// The watercolor brush clears the wet map when it starts a stroke but leaves the
-// deposit map to its own end-of-stroke pass; a wet smudge has no such pass, so
-// what it left is cleared here before the next stroke builds on it.
-const __mpxOriginalClearWet = KMWebGLPainter.prototype.clearWetHeatmap;
-KMWebGLPainter.prototype.clearWetHeatmap = function () {
-    __mpxOriginalClearWet.call(this);
-    this._mpxWash = null;
-    if (this._mpxWetSmudge) {
-        this._mpxWetSmudge = false;
-        this.clearDepositHeatmap();
     }
 };
 

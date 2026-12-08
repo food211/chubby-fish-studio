@@ -368,7 +368,7 @@ try {
     gl.bindFramebuffer(gl.FRAMEBUFFER, p.framebuffers.wetHeatmap)
     for (const x of [246, 256, 280, 300]) { const px = new Uint8Array(4); gl.readPixels(x, p.canvas.height - 80, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); out.push(px[0]) }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
-    return JSON.stringify({ flag: p._mpxWetSmudge, start: p._mpxSmudgeStart, wet: out, frames: p._wetHeatFrames, active: p._wetPaperActive })
+    return JSON.stringify({ flag: p._wetSmudge, start: p._smudgeStart, wet: out, frames: p._wetHeatFrames, active: p._wetPaperActive })
   })
   assert(wetFringe > dryFringe + 40, `wet smudge did not bleed: ${dryFringe} -> ${wetFringe} ${wetState}`)
   const bled = await raster(266, 80)
