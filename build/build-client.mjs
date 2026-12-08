@@ -13,6 +13,7 @@
  *
  * Usage: node build/build-client.mjs [--src <checkout>]
  */
+import { spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -31,6 +32,22 @@ const dataUri = (rel, mime = 'image/svg+xml') =>
   `data:${mime};base64,${readFileSync(join(SRC, rel)).toString('base64')}`
 
 const problems = []
+
+// The upstream commit these patches were written against. A checkout at any other
+// commit is refused: the patches that still match would hide the ones that changed
+// meaning. Moving to a newer upstream is a port, done on purpose, that ends by
+// changing this line. An exported copy without git history cannot be checked.
+const UPSTREAM_COMMIT = '0018ff3a7ad70df375af3cf3052231ca6a0b0231'
+{
+  const head = spawnSync('git', ['-C', SRC, 'rev-parse', 'HEAD'], { encoding: 'utf8' })
+  const found = head.status === 0 ? head.stdout.trim() : null
+  if (found && found !== UPSTREAM_COMMIT) {
+    console.error(`upstream is at ${found.slice(0, 8)}, the patches expect ${UPSTREAM_COMMIT.slice(0, 8)}.`)
+    console.error(`Export that commit and build from it:\n  git -C <upstream> archive ${UPSTREAM_COMMIT.slice(0, 8)} | tar -x -C <empty dir>\n  node build/build-client.mjs --src <empty dir>`)
+    process.exit(1)
+  }
+  if (!found) console.warn('upstream commit not checked: the source is not a git checkout')
+}
 function replaceOnce(text, find, replacement, label) {
   // Sources may arrive with CRLF endings; match either, and keep the file's own
   // endings in the inserted text, so a patch never depends on how git delivered it.
@@ -1656,15 +1673,18 @@ out = out
   .replaceAll('UXP Host', 'the host')
   .replaceAll('Photoshop', 'the upstream app')
 
+// Checked before anything is written: a bundle with a missing patch must never replace
+// a good one.
+if (problems.length) {
+  console.error(`source: ${SRC}\n\npatch problems, client.js left untouched:`)
+  for (const problem of problems) console.error(`  - ${problem}`)
+  process.exit(1)
+}
+
 const target = join(PKG_ROOT, 'client.js')
 writeFileSync(target, out.replaceAll('\r\n', '\n'), 'utf8')
 
 const kb = (bytes) => `${(bytes / 1024).toFixed(0)} KB`
 console.log(`source: ${SRC}`)
 console.log(`client.js: ${kb(statSync(target).size)}  (css ${kb(css.length)}, markup ${kb(markup.length)}, lut ${kb(lut.length)})`)
-if (problems.length) {
-  console.error('\npatch problems:')
-  for (const problem of problems) console.error(`  - ${problem}`)
-  process.exit(1)
-}
 console.log('patches: ok')
