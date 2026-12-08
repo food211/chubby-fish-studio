@@ -219,11 +219,19 @@ export function runStrokeScript(code, env) {
       if (typeof amount !== 'number' || !(amount >= 0 && amount <= 20)) throw new TypeError('wobble(points, amount): amount must be 0-20 pixels')
       return wobble(pathOf(points, 'wobble'), amount, Boolean(anchorEnds))
     },
-    /** The reflection of a path about the canvas centre line. */
-    mirror(points, axis = 'x') {
-      if (axis !== 'x' && axis !== 'y') throw new TypeError("mirror(points, axis): axis must be 'x' or 'y'")
-      return pathOf(points, 'mirror').map(([x, y, ...pressure]) => (axis === 'y'
-        ? [x, env.canvas.height - y, ...pressure] : [env.canvas.width - x, y, ...pressure]))
+    /**
+     * The reflection of a path: left-right ('x') or top-bottom ('y'), about the canvas
+     * centre line or about the line at `at` — a waterline, a face's middle.
+     */
+    mirror(points, axis = 'x', at) {
+      if (axis !== 'x' && axis !== 'y') throw new TypeError("mirror(points, axis, at): axis must be 'x' or 'y'")
+      if (at !== undefined && !(typeof at === 'number' && Number.isFinite(at))) {
+        throw new TypeError('mirror(points, axis, at): at must be a pixel position, the x of the line for "x" or its y for "y"')
+      }
+      // A path string reflects too, so a curved shape need not be rewritten by hand.
+      const source = typeof points === 'string' ? helpers.path(points) : pathOf(points, 'mirror')
+      const twice = 2 * (at ?? (axis === 'y' ? env.canvas.height : env.canvas.width) / 2)
+      return source.map(([x, y, ...pressure]) => (axis === 'y' ? [x, twice - y, ...pressure] : [twice - x, y, ...pressure]))
     },
     /** Fill a closed shape: polygon vertices, or a path string that may carry curves. */
     fill(shape, options = {}) {

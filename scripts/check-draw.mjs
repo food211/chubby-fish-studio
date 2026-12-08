@@ -235,6 +235,11 @@ export async function run() {
   const pair2 = await run(`const p = path('100,100 q 200,40 300,100')\nstroke(p)\nstroke(mirror(p, 'y'))\nprint(p.length)`)
   g.check(pair2.ops.length === 2 && pair2.ops[1].points.every(([x, y], i) => x === pair2.ops[0].points[i][0] && y === 572 - pair2.ops[0].points[i][1])
     && pair2.ops[0].points.length > 3, 'path samples a curve and mirror reflects it', pair2.text)
+  const water = await run(`stroke(mirror([[100, 300], [120, 340]], 'y', 352))\nstroke(mirror('100,300 q 150,250 200,300', 'y', 352))\nstroke(mirror([[100, 300], [120, 340]], 'x', 200))`)
+  g.check(water.ops.length === 3 && JSON.stringify(water.ops[0].points.map(([x, y]) => [x, y])) === '[[100,404],[120,364]]'
+    && water.ops[1].points.length > 3 && water.ops[1].points[0][1] === 404
+    && JSON.stringify(water.ops[2].points.map(([x, y]) => [x, y])) === '[[300,300],[280,340]]',
+  'mirror reflects about a given line, and takes a path string', water.text)
   const wob = await run('stroke(wobble([[100, 100], [400, 100]], 2))')
   g.check(wob.ops[0].points.length > 2 && wob.ops[0].points.every(([, y]) => Math.abs(y - 100) <= 2.01), 'wobble stays within its amount')
   const badHelper = await script("const a = 1\nfill([[1, 1], [2, 2]])")
