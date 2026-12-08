@@ -329,10 +329,59 @@
         picker.type = 'file';
         picker.accept = '.cfs,application/json';
         picker.hidden = true;
-        picker.addEventListener('change', async () => {
-          if (!picker.files[0]) return;
+        // Save and open share one remembered folder: the browser keeps the last folder
+        // used under this id and opens both dialogs there the next time.
+        const PROJECT_DIALOG = {
+          id: 'cfs-project',
+          types: [{ description: word('Chubby Fish project', '肥鱼画室项目'), accept: { 'application/json': ['.cfs'] } }],
+        };
+        const hasFileDialogs = typeof window.showSaveFilePicker === 'function' && typeof window.showOpenFilePicker === 'function';
+        // Without those dialogs the browser's own download and upload still work, but
+        // they start in whatever folder the browser likes; say so once, not every click.
+        let saidNoMemory = false;
+        const sayNoMemory = () => {
+          if (saidNoMemory) return;
+          saidNoMemory = true;
+          console.warn('[mpx] no file dialogs here: project save and open cannot remember a folder');
+          panelNotice(bodyEl, word('This app has no file dialog that remembers folders; using the plain download and upload.', '这个环境没有能记住目录的文件对话框，改用普通的下载和上传。'));
+        };
+        const projectName = () => 'chubby-fish-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '.cfs';
+        const saveProject = async () => {
+          const project = api.project();
+          if (!project) return;
+          const text = JSON.stringify(project);
+          if (!hasFileDialogs) {
+            sayNoMemory();
+            const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+            const link = doc.createElement('a');
+            link.href = url;
+            link.download = projectName();
+            link.click();
+            window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+            return;
+          }
+          let handle;
           try {
-            const imported = await api.importProject(JSON.parse(await picker.files[0].text()));
+            handle = await window.showSaveFilePicker({ ...PROJECT_DIALOG, suggestedName: projectName() });
+          } catch (error) {
+            if (error?.name === 'AbortError') return;
+            console.error('[mpx] project save dialog failed', error);
+            panelNotice(bodyEl, word('Could not open the save dialog: ', '打不开保存对话框：') + (error?.message || error));
+            return;
+          }
+          try {
+            const writable = await handle.createWritable();
+            await writable.write(text);
+            await writable.close();
+            panelNotice(bodyEl, word('Project saved: ', '项目已保存：') + handle.name);
+          } catch (error) {
+            console.error('[mpx] project save failed', error);
+            panelNotice(bodyEl, word('Could not save the project: ', '项目没存成：') + (error?.message || error));
+          }
+        };
+        const openProjectFile = async (file) => {
+          try {
+            const imported = await api.importProject(JSON.parse(await file.text()));
             if (imported) {
               controller.agentDirty = false;
               schedulePush(controller, 0);
@@ -341,23 +390,33 @@
             console.warn('[mpx] project import failed', error);
             panelNotice(bodyEl, word('Could not open this layer project.', '无法打开此图层项目。'));
           }
+        };
+        const openProject = async () => {
+          if (!hasFileDialogs) { sayNoMemory(); picker.click(); return; }
+          let handles;
+          try {
+            handles = await window.showOpenFilePicker(PROJECT_DIALOG);
+          } catch (error) {
+            if (error?.name === 'AbortError') return;
+            console.error('[mpx] project open dialog failed', error);
+            panelNotice(bodyEl, word('Could not open the file dialog: ', '打不开文件对话框：') + (error?.message || error));
+            return;
+          }
+          await openProjectFile(await handles[0].getFile());
+        };
+        picker.addEventListener('change', async () => {
+          const file = picker.files[0];
+          // Cleared so that picking the same file twice still fires a change.
+          picker.value = '';
+          if (file) await openProjectFile(file);
         });
         files.append(
           button(word('New canvas', '新画布'), word('Start over on one blank layer; undo brings the layers back', '从只有一个空白图层的画布重新开始；撤销可以找回原来的图层'),
             'fresh', confirmFresh, false, ICONS.fresh),
           button(word('Save project', '保存项目'), word('Save as an editable .cfs file, layers kept', '保存为可编辑的 .cfs 格式（保留图层）'),
-            'export', () => {
-              const project = api.project();
-              if (!project) return;
-              const url = URL.createObjectURL(new Blob([JSON.stringify(project)], { type: 'application/json' }));
-              const link = doc.createElement('a');
-              link.href = url;
-              link.download = 'chubby-fish-' + Date.now() + '.cfs';
-              link.click();
-              window.setTimeout(() => URL.revokeObjectURL(url), 5000);
-            }, false, ICONS.save),
+            'export', saveProject, false, ICONS.save),
           button(word('Open project', '打开项目'), word('Open an editable .cfs file', '打开可编辑的 .cfs 文件'),
-            'import', () => picker.click(), false, ICONS.open),
+            'import', openProject, false, ICONS.open),
           picker,
         );
         files.classList.add('cfs-layer-files');

@@ -69,11 +69,14 @@ try {
     args: process.env.BROWSER_GL === 'hardware' ? [] : ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
   })
   const page = await browser.newPage({ viewport: { width: 860, height: 820 } })
+  // A headless browser cannot show a file dialog; this run takes the plain download path.
+  // The dialogs themselves are covered by check-project-files.mjs.
+  await page.addInitScript(() => { window.showSaveFilePicker = undefined; window.showOpenFilePicker = undefined })
   const errors = []
   page.on('pageerror', error => errors.push(String(error)))
   page.on('console', message => {
     // '[mpx]' warnings mark a degraded path, e.g. layer encoding off the worker.
-    if (message.type() === 'error' || (message.type() === 'warning' && message.text().startsWith('[mpx]'))) {
+    if (message.type() === 'error' || (message.type() === 'warning' && message.text().startsWith('[mpx]') && !message.text().includes('no file dialogs here'))) {
       errors.push(message.text())
     }
   })
