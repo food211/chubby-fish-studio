@@ -335,49 +335,14 @@
           id: 'cfs-project',
           types: [{ description: word('Chubby Fish project', '肥鱼画室项目'), accept: { 'application/json': ['.cfs'] } }],
         };
-        const hasFileDialogs = typeof window.showSaveFilePicker === 'function' && typeof window.showOpenFilePicker === 'function';
-        // Without those dialogs the browser's own download and upload still work, but
-        // they start in whatever folder the browser likes; say so once, not every click.
-        let saidNoMemory = false;
-        const sayNoMemory = () => {
-          if (saidNoMemory) return;
-          saidNoMemory = true;
-          console.warn('[mpx] no file dialogs here: project save and open cannot remember a folder');
-          panelNotice(bodyEl, word('This app has no file dialog that remembers folders; using the plain download and upload.', '这个环境没有能记住目录的文件对话框，改用普通的下载和上传。'));
-        };
-        const projectName = () => 'chubby-fish-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '.cfs';
-        const saveProject = async () => {
+        const saveProject = () => {
           const project = api.project();
           if (!project) return;
-          const text = JSON.stringify(project);
-          if (!hasFileDialogs) {
-            sayNoMemory();
-            const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
-            const link = doc.createElement('a');
-            link.href = url;
-            link.download = projectName();
-            link.click();
-            window.setTimeout(() => URL.revokeObjectURL(url), 5000);
-            return;
-          }
-          let handle;
-          try {
-            handle = await window.showSaveFilePicker({ ...PROJECT_DIALOG, suggestedName: projectName() });
-          } catch (error) {
-            if (error?.name === 'AbortError') return;
-            console.error('[mpx] project save dialog failed', error);
-            panelNotice(bodyEl, word('Could not open the save dialog: ', '打不开保存对话框：') + (error?.message || error));
-            return;
-          }
-          try {
-            const writable = await handle.createWritable();
-            await writable.write(text);
-            await writable.close();
-            panelNotice(bodyEl, word('Project saved: ', '项目已保存：') + handle.name);
-          } catch (error) {
-            console.error('[mpx] project save failed', error);
-            panelNotice(bodyEl, word('Could not save the project: ', '项目没存成：') + (error?.message || error));
-          }
+          saveThroughDialog(bodyEl, {
+            ...PROJECT_DIALOG,
+            name: 'chubby-fish-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '.cfs',
+            blob: () => new Blob([JSON.stringify(project)], { type: 'application/json' }),
+          });
         };
         const openProjectFile = async (file) => {
           try {
@@ -392,7 +357,7 @@
           }
         };
         const openProject = async () => {
-          if (!hasFileDialogs) { sayNoMemory(); picker.click(); return; }
+          if (!hasFileDialogs()) { sayNoFileDialogs(bodyEl); picker.click(); return; }
           let handles;
           try {
             handles = await window.showOpenFilePicker(PROJECT_DIALOG);

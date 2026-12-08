@@ -48,10 +48,12 @@ window.__ModuleLoader__.load({
       "High": "高清",
       "Max": "最高",
       "Canvas": "画布",
-      "Save folder": "保存目录",
-      "Recordings and pictures saved with the PNG button both go here.": "录制的视频和用 PNG 按钮保存的图片都存在这里。",
-      "Picture saved": "图片已保存",
-      "Could not save to the folder ({reason}); the picture went to the download folder instead": "没能存进保存目录（{reason}），图片改存到了下载文件夹",
+      "Recording folder": "录制保存目录",
+      "This app has no file dialog that remembers folders; using the plain download and upload.": "这个环境没有能记住目录的文件对话框，改用普通的下载和上传。",
+      "Could not open the save dialog: ": "打不开保存对话框：",
+      "Saved: ": "已保存：",
+      "Could not save the file: ": "文件没存成：",
+      "PNG picture": "PNG 图片",
       "Save to": "保存到",
       "Choose folder…": "选择文件夹…",
       "Default": "用默认",
@@ -14683,6 +14685,68 @@ return {
       }
     }
 
+    /** Whether this browser has the file dialogs that reopen in the folder used last. */
+    function hasFileDialogs() {
+      return typeof window.showSaveFilePicker === 'function' && typeof window.showOpenFilePicker === 'function';
+    }
+
+    // Without those dialogs the plain download and upload still work, but they start in
+    // whatever folder the browser likes; said once, not on every click.
+    let saidNoFileDialogs = false;
+    function sayNoFileDialogs(bodyEl) {
+      if (saidNoFileDialogs) return;
+      saidNoFileDialogs = true;
+      console.warn('[mpx] no file dialogs here: saving and opening cannot remember a folder');
+      panelNotice(bodyEl, t('This app has no file dialog that remembers folders; using the plain download and upload.'));
+    }
+
+    /**
+     * Save a file where the user says, in a dialog that opens in the folder used last.
+     *
+     * The browser keeps one remembered folder per id, so each kind of file (a project, a
+     * picture) passes its own and they do not pull each other around.
+     * @param {HTMLElement} bodyEl - where notices go.
+     * @param {{ id: string, name: string, types: object[], blob: () => Blob | Promise<Blob> }} spec -
+     *   the dialog's id and file types, the suggested name, and the content, made only
+     *   once a place is picked.
+     * @returns {Promise<boolean>} whether a file was written.
+     */
+    async function saveThroughDialog(bodyEl, spec) {
+      if (!hasFileDialogs()) {
+        sayNoFileDialogs(bodyEl);
+        const url = window.URL.createObjectURL(await spec.blob());
+        const link = window.document.createElement('a');
+        link.href = url;
+        link.download = spec.name;
+        window.document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => { try { window.URL.revokeObjectURL(url) } catch (_error) {} }, 60000);
+        return true;
+      }
+      let handle;
+      try {
+        handle = await window.showSaveFilePicker({ id: spec.id, types: spec.types, suggestedName: spec.name });
+      } catch (error) {
+        // Closing the dialog is a decision, not a failure.
+        if (error && error.name === 'AbortError') return false;
+        console.error('[mpx] save dialog failed', error);
+        panelNotice(bodyEl, t('Could not open the save dialog: ') + (error && error.message || error));
+        return false;
+      }
+      try {
+        const writable = await handle.createWritable();
+        await writable.write(await spec.blob());
+        await writable.close();
+      } catch (error) {
+        console.error('[mpx] saving the file failed', error);
+        panelNotice(bodyEl, t('Could not save the file: ') + (error && error.message || error));
+        return false;
+      }
+      panelNotice(bodyEl, t('Saved: ') + handle.name);
+      return true;
+    }
+
     function panelNotice(bodyEl, message) {      const box = window.document.createElement('div');
       box.className = 'mpx-notice';
       box.setAttribute('role', 'status');
@@ -14874,7 +14938,7 @@ return {
         '</div>',
         `<p class="mpx-hint">${t('Resizing resamples the painting and resets the undo history.')}</p>`,
 
-        `<p class="mpx-section">${t('Save folder')}</p>`,
+        `<p class="mpx-section">${t('Recording folder')}</p>`,
         '<div class="mpx-box">',
         `<div class="mpx-field mpx-field-col"><label>${t('Save to')}</label>`
           + '<p class="mpx-path" data-mpx-record-dir></p>'
@@ -14883,7 +14947,6 @@ return {
           + `<button type="button" class="mpx-pick-btn" data-mpx-record-clear>${t('Default')}</button>`
           + `<button type="button" class="mpx-pick-btn" data-mpx-record-open>${t('Open folder')}</button>`
           + '</div></div>',
-        `<p class="mpx-hint">${t('Recordings and pictures saved with the PNG button both go here.')}</p>`,
         `<div class="mpx-field mpx-field-col"><label>${t('Export format')}</label>`
           + '<div class="mpx-seg mpx-seg-formats" role="group">'
           + RECORD_FORMATS.map((format) => `<button type="button" data-mpx-format="${format}">${RECORD_FORMAT_LABELS[format]}</button>`).join('')
@@ -15372,36 +15435,21 @@ return {
       // The agent drives the same recorder; its start/stop announces itself here too.
       controller.showRecToast = showRecToast;
 
-      // The PNG button: into the folder from the settings, like the recordings. Only when
-      // the host cannot take it does the browser download step in, and it says so.
-      api.onSavePicture(async (dataURL) => {
-        const comma = dataURL.indexOf(',');
-        const dir = (controller.settings || {}).recordDir || '';
-        let reply = null;
-        let reason = t('the host did not answer');
-        try {
-          const response = await fetch('/mpx/canvas/picture', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ data: dataURL.slice(comma + 1), dir }),
-          });
-          reply = await response.json();
-        } catch (error) {
-          console.error('[mpx] saving the picture failed', error);
-        }
-        if (reply && reply.ok) {
-          showRecToast(t('Picture saved'), 2600, { label: t('Open folder'), run: () => { openRecordFolder(reply.dir || dir); } });
-          return;
-        }
-        if (reply && reply.reason) reason = String(reply.reason);
-        console.error('[mpx] picture not saved to the folder:', reason);
-        const link = window.document.createElement('a');
-        link.href = dataURL;
-        link.download = 'CFS-' + Date.now() + '.png';
-        window.document.body.appendChild(link);
-        link.click();
-        link.remove();
-        showRecToast(t('Could not save to the folder ({reason}); the picture went to the download folder instead', { reason }), 6000);
+      // The PNG button: a save dialog of its own, so pictures remember their own folder
+      // apart from the projects.
+      api.onSavePicture((dataURL) => {
+        saveThroughDialog(bodyEl, {
+          id: 'cfs-picture',
+          name: 'CFS-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '.png',
+          types: [{ description: t('PNG picture'), accept: { 'image/png': ['.png'] } }],
+          blob: () => {
+            // Decoded by hand: fetching a data: address is something a host may forbid.
+            const bytes = window.atob(dataURL.slice(dataURL.indexOf(',') + 1));
+            const buffer = new Uint8Array(bytes.length);
+            for (let index = 0; index < bytes.length; index += 1) buffer[index] = bytes.charCodeAt(index);
+            return new Blob([buffer], { type: 'image/png' });
+          },
+        });
       });
       /** Dismiss it early: a toast sitting over the painting must not outstay its welcome. */
       controller.hideRecToast = () => recToast.setAttribute('data-on', 'false');
@@ -15883,49 +15931,14 @@ return {
           id: 'cfs-project',
           types: [{ description: word('Chubby Fish project', '肥鱼画室项目'), accept: { 'application/json': ['.cfs'] } }],
         };
-        const hasFileDialogs = typeof window.showSaveFilePicker === 'function' && typeof window.showOpenFilePicker === 'function';
-        // Without those dialogs the browser's own download and upload still work, but
-        // they start in whatever folder the browser likes; say so once, not every click.
-        let saidNoMemory = false;
-        const sayNoMemory = () => {
-          if (saidNoMemory) return;
-          saidNoMemory = true;
-          console.warn('[mpx] no file dialogs here: project save and open cannot remember a folder');
-          panelNotice(bodyEl, word('This app has no file dialog that remembers folders; using the plain download and upload.', '这个环境没有能记住目录的文件对话框，改用普通的下载和上传。'));
-        };
-        const projectName = () => 'chubby-fish-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '.cfs';
-        const saveProject = async () => {
+        const saveProject = () => {
           const project = api.project();
           if (!project) return;
-          const text = JSON.stringify(project);
-          if (!hasFileDialogs) {
-            sayNoMemory();
-            const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
-            const link = doc.createElement('a');
-            link.href = url;
-            link.download = projectName();
-            link.click();
-            window.setTimeout(() => URL.revokeObjectURL(url), 5000);
-            return;
-          }
-          let handle;
-          try {
-            handle = await window.showSaveFilePicker({ ...PROJECT_DIALOG, suggestedName: projectName() });
-          } catch (error) {
-            if (error?.name === 'AbortError') return;
-            console.error('[mpx] project save dialog failed', error);
-            panelNotice(bodyEl, word('Could not open the save dialog: ', '打不开保存对话框：') + (error?.message || error));
-            return;
-          }
-          try {
-            const writable = await handle.createWritable();
-            await writable.write(text);
-            await writable.close();
-            panelNotice(bodyEl, word('Project saved: ', '项目已保存：') + handle.name);
-          } catch (error) {
-            console.error('[mpx] project save failed', error);
-            panelNotice(bodyEl, word('Could not save the project: ', '项目没存成：') + (error?.message || error));
-          }
+          saveThroughDialog(bodyEl, {
+            ...PROJECT_DIALOG,
+            name: 'chubby-fish-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '.cfs',
+            blob: () => new Blob([JSON.stringify(project)], { type: 'application/json' }),
+          });
         };
         const openProjectFile = async (file) => {
           try {
@@ -15940,7 +15953,7 @@ return {
           }
         };
         const openProject = async () => {
-          if (!hasFileDialogs) { sayNoMemory(); picker.click(); return; }
+          if (!hasFileDialogs()) { sayNoFileDialogs(bodyEl); picker.click(); return; }
           let handles;
           try {
             handles = await window.showOpenFilePicker(PROJECT_DIALOG);

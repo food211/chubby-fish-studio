@@ -21,7 +21,6 @@ const DONE_PATH = '/mpx/canvas/done'
 const RENDER_PATH = '/mpx/canvas/render'
 const RECORD_PATH = '/mpx/canvas/record'
 const SAVE_PATH = '/mpx/canvas/save'
-const PICTURE_PATH = '/mpx/canvas/picture'
 const OPEN_PATH = '/mpx/canvas/open'
 const SETTINGS_PATH = '/mpx/canvas/settings'
 const LAST_PATH = '/mpx/canvas/last'
@@ -531,31 +530,6 @@ async function saveRecordingClip(bytes, wantedDir, wantedFormats, strokes) {
     } catch { /* converted away, or the export failed */ }
   }
   return { dir, files, strokesFile, needsFfmpeg: polished.needsFfmpeg, indexed: polished.indexed, failed: polished.failed }
-}
-
-/**
- * Write the painting the user saved with the panel's PNG button into the same folder as
- * the recordings, so one setting says where everything from the studio lands.
- * @param {Buffer} bytes - the PNG the panel rendered.
- * @param {unknown} wantedDir - the panel's folder setting.
- * @returns {Promise<{ dir: string, file: string }>}
- */
-async function savePicture(bytes, wantedDir) {
-  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-  if (bytes.length < 8 || !bytes.subarray(0, 8).equals(signature)) throw new Error('not a PNG')
-  const dir = await prepareRecordingDir(wantedDir)
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
-  // Two saves inside one second must not overwrite each other.
-  for (let count = 0; count < 100; count += 1) {
-    const file = join(dir, `CFS-${stamp}${count ? '-' + count : ''}.png`)
-    try {
-      await writeFile(file, bytes, { flag: 'wx' })
-      return { dir, file }
-    } catch (error) {
-      if (error?.code !== 'EEXIST') throw error
-    }
-  }
-  throw new Error('too many pictures saved in one second')
 }
 
 /**
@@ -1246,34 +1220,6 @@ export function apply(ctx) {
       }
     },
   }), 'mixbox-palette: canvas clip save route')
-
-  /**
-   * Save the painting from the panel's PNG button into the folder from the settings.
-   *
-   * A browser download always opens on the download folder and cannot be pointed
-   * elsewhere, so the picture is uploaded and written here, next to the recordings.
-   */
-  ctx.effect(() => ctx.webServer.register({
-    kind: 'exact',
-    path: PICTURE_PATH,
-    handler: async (req, res) => {
-      if (req.method !== 'POST') { json(res, 405, { ok: false, reason: 'method' }); return }
-      let payload
-      try {
-        payload = JSON.parse((await readBody(req, RECORD_BODY_BYTES)).toString('utf8'))
-      } catch {
-        json(res, 400, { ok: false, reason: 'bad-json' })
-        return
-      }
-      const bytes = typeof payload?.data === 'string' ? Buffer.from(payload.data, 'base64') : Buffer.alloc(0)
-      try {
-        const saved = await savePicture(bytes, payload?.dir)
-        json(res, 200, { ok: true, dir: saved.dir, file: saved.file })
-      } catch (error) {
-        json(res, 500, { ok: false, reason: String(error && error.message || error) })
-      }
-    },
-  }), 'mixbox-palette: canvas picture save route')
 
   /**
    * Show the recording folder in the user's file manager.
