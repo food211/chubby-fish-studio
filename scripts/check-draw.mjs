@@ -134,29 +134,30 @@ export async function run() {
 
   // A filled ellipse sizes its own brush: it reaches half the shorter radius, whatever
   // size was asked, and its path stays inside the ellipse shrunk by that reach.
-  const dot = await draw({ strokes: [{ ellipse: [300, 300, 6, 8], unit: 'pixels', brushType: 'circle', size: 44 }] })
-  g.check(dot.ops.length === 1 && Math.abs(dot.ops[0].size - 3 / 0.9) < 1e-9, 'a big brush shrinks to a small ellipse', String(dot.ops[0]?.size))
-  const glow = await draw({ strokes: [{ ellipse: [300, 300, 160, 90], unit: 'pixels', brushType: 'soft', size: 4 }] })
+  const run = (code) => call('canvas_script', { code })
+  const dot = await run("fillEllipse(300, 300, 6, 8, { brushType: 'circle' })")
+  g.check(dot.ops.length === 1 && Math.abs(dot.ops[0].size - 3 / 0.9) < 1e-9, 'a small ellipse gets a small brush', String(dot.ops[0]?.size))
+  const glow = await run("fillEllipse(300, 300, 160, 90, { brushType: 'soft' })")
   g.check(Math.abs(glow.ops[0]?.size - 45 / 0.8) < 1e-9, 'a thin brush widens, so a wash is not rings of passes', String(glow.ops[0]?.size))
   const reach = 45
   g.check(glow.ops[0].points.every(([x, y]) => ((x - 300) / (160 - reach)) ** 2 + ((y - 300) / (90 - reach)) ** 2 <= 1 + 1e-6),
     'the brush centre stays a reach inside the rim')
-  const square = await draw({ strokes: [{ polygon: [[100, 100], [200, 100], [200, 200], [100, 200]], unit: 'pixels', brushType: 'watercolor', size: 6 }] })
+  const square = await run("fill([[100, 100], [200, 100], [200, 200], [100, 200]], { brushType: 'watercolor' })")
   g.check(square.ops[0]?.size === 25, 'a polygon fill sizes its brush from the shape too', String(square.ops[0]?.size))
 
-  // One stroke as written is one undo step: the outline and the mirror copy join it.
-  const outlined = await draw({ strokes: [{ ellipse: [300, 300, 30, 20], unit: 'pixels', brushType: 'circle', size: 8, outline: { color: '#1a2350', size: 3 }, mirror: 'x' }] })
+  // One shape as written is one stroke: its outline joins it.
+  const outlined = await run("fillEllipse(300, 300, 30, 20, { brushType: 'circle', outline: { color: '#1a2350', size: 3 } })")
   const joins = outlined.ops.map((entry) => Boolean(entry.joinsPrevious))
-  g.check(JSON.stringify(joins) === '[false,true,true,true]', 'outline and mirror join the first part', JSON.stringify(joins))
+  g.check(JSON.stringify(joins) === '[false,true]', 'an outline joins its fill', JSON.stringify(joins))
   const rim = outlined.ops[1]?.points ?? []
   g.check(rim.length > 16 && rim.every(([x, y]) => Math.abs(((x - 300) / 30) ** 2 + ((y - 300) / 20) ** 2 - 1) < 1e-6),
     'a filled ellipse takes an outline on its own contour', `${rim.length} points`)
   g.check(/Applied 1 brush stroke\(s\)/.test(outlined.text), 'the reply counts the stroke once', outlined.text)
 
   // One call is one undo step: every stroke after the first joins it.
-  const pair = await draw({ strokes: [{ path: '0.2,0.2 0.3,0.3', size: 10 }, { path: '0.5,0.5 0.6,0.6', size: 10, mirror: 'x' }] })
+  const pair = await draw({ strokes: [{ path: '0.2,0.2 0.3,0.3', size: 10 }, { path: '0.5,0.5 0.6,0.6', size: 10 }] })
   const pairJoins = pair.ops.map((entry) => Boolean(entry.joinsPrevious))
-  g.check(JSON.stringify(pairJoins) === '[false,true,true]', 'a whole call shares one undo step', JSON.stringify(pairJoins))
+  g.check(JSON.stringify(pairJoins) === '[false,true]', 'a whole call shares one undo step', JSON.stringify(pairJoins))
   g.check(/Applied 2 brush stroke\(s\)/.test(pair.text), 'the reply counts each stroke as written', pair.text)
 
   // Undo takes several steps at once and hands back a look, so painting may follow.
@@ -196,25 +197,36 @@ export async function run() {
   const escape = await script('print(typeof require, typeof process, typeof fetch)')
   g.check(/undefined undefined undefined/.test(escape.text), 'a script has no host globals', escape.text)
 
-  // The script helpers are the same geometry canvas_draw's shape fields use.
-  const run = (code) => call('canvas_script', { code })
+  // The script helpers are the same geometry canvas_draw uses for its own paths.
   const same = (a, b) => JSON.stringify(a.ops.map((op) => [op.points, op.clip, op.size, op.usePressure, op.pressureCurve]))
     === JSON.stringify(b.ops.map((op) => [op.points, op.clip, op.size, op.usePressure, op.pressureCurve]))
   const tri = [[100, 100], [300, 120], [180, 320]]
-  g.check(same(await draw({ strokes: [{ polygon: tri, unit: 'pixels', color: '#aa3311', outline: { color: '#111111', size: 3 } }] }),
-    await run(`fill(${JSON.stringify(tri)}, { color: '#aa3311', outline: { color: '#111111', size: 3 } })`)),
-  'fill(polygon) paints what a polygon stroke paints, outline included')
+  const filledTri = await run(`fill(${JSON.stringify(tri)}, { color: '#aa3311', outline: { color: '#111111', size: 3 } })`)
+  g.check(filledTri.ops.length === 2 && JSON.stringify(filledTri.ops[0].clip) === JSON.stringify(tri)
+    && JSON.stringify(filledTri.ops[1].points) === JSON.stringify([...tri, tri[0]]) && filledTri.ops[1].size === 3,
+  'fill(polygon) is clipped to its vertices and outlined on them')
   const leaf = '100,150 q 130,70 200,120 c 185,145 145,185 100,150'
   g.check(same(await draw({ strokes: [{ path: leaf, fill: true, unit: 'pixels' }] }), await run(`fill('${leaf}')`)),
     'fill(path string) paints what a filled path paints')
-  g.check(same(await draw({ strokes: [{ ellipse: [300, 200, 80, 50], unit: 'pixels', brushType: 'soft' }] }),
-    await run("fillEllipse(300, 200, 80, 50, { brushType: 'soft' })")), 'fillEllipse paints what a filled ellipse paints')
   const bend = [[100, 400], [200, 300], [300, 420], [400, 330]]
   g.check(same(await draw({ strokes: [{ points: bend, unit: 'pixels', taper: 'out' }] }),
     await run(`stroke(taper(smooth(${JSON.stringify(bend)}), 'out'), { usePressure: true, pressureCurve: 'soft' })`)),
   'smooth and taper give the default rounding and the taper field')
-  g.check(same(await draw({ strokes: [{ ellipse: [300, 200, 80, 50], ring: true, unit: 'pixels', size: 4 }] }),
-    await run('stroke(arc(300, 200, 80, 50), { size: 4 })')), 'arc walks the ring an ellipse stroke walks')
+  const ringed = await run('stroke(arc(300, 200, 80, 50), { size: 4 })\nstroke(arc(300, 200, 80, 50, 0, 90))')
+  const onRim = (points) => points.every(([x, y]) => Math.abs(((x - 300) / 80) ** 2 + ((y - 200) / 50) ** 2 - 1) < 1e-6)
+  const quarter = ringed.ops[1].points
+  g.check(onRim(ringed.ops[0].points) && onRim(quarter) && ringed.ops[0].points.length > 100
+    && Math.abs(quarter[0][0] - 380) < 1e-6 && Math.abs(quarter.at(-1)[1] - 250) < 1e-6, 'arc walks the ellipse, whole or between two angles')
+
+  // The shapes that moved to scripts are refused by canvas_draw, with the way to paint them.
+  const tools0 = tools.get('canvas_draw')
+  const refusedShape = await tools0.execute({ strokes: [{ ellipse: [300, 200, 80, 50], ring: true }, { path: '1,1 2,2', mirror: 'x' }] }, exec)
+  g.check(/Not painted/.test(refusedShape.text) && /ellipse → fillEllipse/.test(refusedShape.text) && /ring → stroke\(arc/.test(refusedShape.text)
+    && /mirror → stroke\(mirror/.test(refusedShape.text), 'a moved shape field names its script helper', refusedShape.text)
+  const typo = await tools0.execute({ strokes: [{ path: '1,1 2,2', colour: '#fff' }] }, exec)
+  g.check(/Not painted/.test(typo.text) && /Unknown stroke field\(s\): colour/.test(typo.text), 'an unknown stroke field is refused by name', typo.text)
+  const schema = tools0.parameters.properties.strokes.items.properties
+  g.check(['ellipse', 'ring', 'from', 'to', 'polygon', 'mirror', 'jitter'].every((key) => !(key in schema)), 'the moved fields are gone from the schema')
   const pair2 = await run(`const p = path('100,100 q 200,40 300,100')\nstroke(p)\nstroke(mirror(p, 'y'))\nprint(p.length)`)
   g.check(pair2.ops.length === 2 && pair2.ops[1].points.every(([x, y], i) => x === pair2.ops[0].points[i][0] && y === 572 - pair2.ops[0].points[i][1])
     && pair2.ops[0].points.length > 3, 'path samples a curve and mirror reflects it', pair2.text)

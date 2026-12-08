@@ -4,11 +4,12 @@
 
 ## 什么时候用
 
+- **圆、椭圆、弧、多边形**：只有这里能画（`fillEllipse`、`arc`、`fill`），`canvas_draw` 不再有这些形状。镜像和手抖线也在这里。
 - 有规律、要重复的东西：排线、草、发丝、雨、栅栏、一圈花瓣。
 - 路径来自公式：螺旋、波浪、放射线、沿一条曲线等距分布。
 - 笔触之间有渐变：越远越细、越淡、越稀。
 
-单独一两笔、或者形状不规则要边看边改的，直接用 `canvas_draw` 更省事。
+单独一两笔自由的线、带曲线的路径、闭合轮廓填色（`fill: true`）、收笔（`taper`），直接用 `canvas_draw` 更省事，坐标还能用比例。
 
 ## 脚本里有什么
 
@@ -26,7 +27,7 @@
 ### stroke
 
 - `points`：`[[x, y], …]` 或 `[[x, y, 笔压], …]`，**画布像素**，笔压 0~1。
-- **路径原样照画，不会自动圆滑**。要曲线就自己多取几个点；要笔压起作用，带上 `usePressure: true`。
+- **路径原样照画，不会自动圆滑**——三个点就是一个尖角。要曲线就套一层 `smooth(points)`，或自己多取几个点；要笔压起作用，带上 `usePressure: true`。
 - `options` 可以带：`color`、`size`、`strength`、`wetness`、`spacing`、`brushType`、`tool`、`usePressure`、`pressureCurve`、`drip`、`dripAmount`，含义和范围同 `parameters.md`。不写的沿用面板当前设置。
 
 ### 路径函数

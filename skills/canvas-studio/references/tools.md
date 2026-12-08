@@ -20,7 +20,7 @@
 - `clear` 只清当前层，不用先问，可以撤销；清完看一眼结果。
 - `new` 换一张全新的画布：所有图层（包括锁定的）换成一个空白层，选区也取消，一步撤销就能找回。第一次调用只会提醒会丢掉什么，确认要换再带 `confirm: true` 调一次。用户要从头来、要干净画布时用；只是另起一幅而想留着旧稿，就隐藏旧层。
 
-`canvas_script` 是另一种下笔方式：写一段 JavaScript 算路径，每笔调一次 `stroke(points, options)`。排线、草、发丝、公式曲线这类有规律的东西用它；一段最多 60 笔，算一步撤销，守卫和 `canvas_draw` 相同。写法见 `script.md`。
+`canvas_script` 是另一种下笔方式：写一段 JavaScript 算路径，每笔调一次 `stroke(points, options)`。排线、草、发丝、公式曲线这类有规律的东西用它，圆、椭圆、弧、多边形、镜像和手抖线也只在它里面（`fillEllipse`、`arc`、`fill`、`mirror`、`wobble`）；一段最多 60 笔，算一步撤销，守卫和 `canvas_draw` 相同。写法见 `script.md`。
 
 ## 选区
 

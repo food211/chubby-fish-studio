@@ -183,7 +183,7 @@ const CANVAS_PROMPT = [
   'The user has a pigment-mixing painting canvas: the 肥鱼画室 panel in the right sidebar. You can see it and paint on it through the same pigment pipeline the user paints with.',
   'Look at three prices: `canvas_glance` (the whole canvas as a thumbnail — placement and big shapes), `canvas_zoom` (one rectangle in canvas fractions, enlarged — a detail for the price of the crop), `canvas_look` (full size plus brush, palette and colours — when colour or an exact edge matters, or before advising on the painting). `canvas_state` gives the same facts without a picture and is not a look.',
   'You cannot paint blind: `canvas_draw` refuses strokes until you have looked at the whole canvas this session, and again if the canvas has changed since that look (the user painted, undid, cleared, or the panel reloaded). After a refusal, look (a glance is enough), then draw — never retry it unchanged. Your own strokes and a confirmed clear let you continue painting directly.',
-  '`canvas_script` paints from code you write: a short script computes the paths and calls `stroke(points, options)` per stroke, for anything regular or repeated; same guard, one undo step per script.',
+  '`canvas_script` paints from code you write: a short script computes the paths and calls `stroke(points, options)` per stroke, for anything regular or repeated; same guard, one undo step per script. Circles, ellipses, arcs and polygons are painted there too (`fillEllipse`, `arc`, `fill`), as are mirrored and wobbled lines; `canvas_draw` keeps free paths, curves, `fill: true` and `taper`.',
   '`canvas_draw` paints strokes, and also carries `smudge` plus the undo/redo/clear actions; every stroke lands in the user undo stack. Points are canvas pixels, or fractions of the canvas when every value is in 0-1 (a value a little outside, up to 1.25, still reads as a fraction and is pulled back onto the edge). Out-of-range numbers and coordinates are clamped to the nearest legal value and the reply lists what was corrected, so a stroke still paints instead of failing.',
   `Strokes and Clear paint the active layer (canvas_state), which must be visible and unlocked; looks show the visible composite. At most ${LAYER_LIMIT} layers. \`canvas_layers\` (the "layers" group) edits them as the user can: give a part its own layer only if it may change alone, never one per stroke.`,
   'Keep a call to a handful of strokes, about eight: a long or wide call that gets mangled costs the whole batch, while small calls lose only their own. A path can be the compact string "0.36,0.60 0.37,0.65", sturdier for long paths, and curves are curves — "… q cx,cy x,y" is one arc.',
@@ -2009,9 +2009,19 @@ export function apply(ctx) {
       },
     }, { when: whenToolGroupLoaded('notes') })
 
+    /** Stroke fields canvas_draw used to take, and what paints them in a script. */
+    const MOVED_TO_SCRIPT = {
+      ellipse: 'fillEllipse(cx, cy, rx, ry, options)',
+      ring: 'stroke(arc(cx, cy, rx, ry), options)',
+      from: 'stroke(arc(cx, cy, rx, ry, fromDeg, toDeg), options)',
+      to: 'stroke(arc(cx, cy, rx, ry, fromDeg, toDeg), options)',
+      polygon: 'fill([[x, y], …], options)',
+      mirror: 'stroke(mirror(points, "x"), options)',
+      jitter: 'stroke(wobble(points, pixels), options)',
+    }
     const drawTool = {
       name: 'canvas_draw',
-      description: 'Paint on the user painting canvas through the same pigment-mixing pipeline the user paints with, or undo / redo / clear. Coordinates are canvas pixels, or 0-1 fractions of the canvas when every value is within 0-1 (measure those straight off a glance). Each call is one step in the user undo stack, however many strokes it carries. Refuses strokes until you have looked at or cleared this session canvas, and again if the canvas changed since that look.',
+      description: 'Paint on the user painting canvas through the same pigment-mixing pipeline the user paints with, or undo / redo / clear. One stroke is a path, or a closed path filled; circles, ellipses, arcs, polygons, mirrored or wobbled lines are painted with canvas_script. Coordinates are canvas pixels, or 0-1 fractions of the canvas when every value is within 0-1 (measure those straight off a glance). Each call is one step in the user undo stack, however many strokes it carries. Refuses strokes until you have looked at or cleared this session canvas, and again if the canvas changed since that look.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -2028,7 +2038,7 @@ export function apply(ctx) {
             description: 'Strokes to paint, in order.',
             items: {
               type: 'object',
-              additionalProperties: false,
+              // Unknown fields are refused by execute, which can say where a moved one went.
               properties: {
                 points: {
                   type: 'array',
@@ -2039,31 +2049,11 @@ export function apply(ctx) {
                   type: 'string',
                   description: 'The same path as one string, sturdier for long paths: "0.36,0.60 0.37,0.65", optional pressure after a colon. A lone q or c makes the next two or three points a Bézier: "0.30,0.40 q 0.50,0.10 0.70,0.40" is one arc.',
                 },
-                ellipse: {
-                  type: 'array',
-                  description: 'Fill an ellipse instead of sweeping: [cx, cy, rx, ry] in the units of points. The brush is sized to the ellipse, so size does not apply. Add ring: true, or from/to, to draw only the line instead.',
-                },
-                ring: { type: 'boolean', description: 'With ellipse: outline it instead of filling; size is then the line width.' },
-                from: { type: 'number', description: 'With ellipse: start angle in degrees (0 = right, clockwise); with to it makes an arc.' },
-                to: { type: 'number', description: 'With ellipse: end angle in degrees.' },
                 fill: { type: 'boolean', description: 'With path: close the outline and fill it in one stroke, with a brush sized to the shape (size does not apply). Mix straight segments with q and c curves; optional final z. Example: 100,150 q 130,70 200,120 c 185,145 145,185 100,150.' },
                 outline: {
                   type: 'object', additionalProperties: false, required: ['color', 'size'],
                   properties: { color: {type:'string', pattern:'^#[0-9a-fA-F]{6}$'}, size: {type:'number', minimum:1, maximum:600} },
-                  description: 'With a filled shape (polygon, fill:true, filled ellipse): a round-pen outline on its exact contour, in the same undo step. Size in canvas pixels.',
-                },
-                polygon: {
-                  type: 'array',
-                  description: 'Fill a polygon instead of sweeping: [[x, y], …], at least three vertices, units of points. One continuous stroke follows the outline and winds inward.',
-                },
-                jitter: {
-                  type: 'number',
-                  description: 'Optional smooth wobble in canvas pixels (0-20) for lines, curves and shape outlines. Try 0.5-1.5 on long ink lines; zero keeps the original path.',
-                },
-                mirror: {
-                  type: 'string',
-                  enum: ['x', 'y'],
-                  description: 'Paint the stroke and its reflection about the canvas centre line — a symmetrical pair in one call.',
+                  description: 'With fill: true: a round-pen outline on its exact contour, in the same undo step. Size in canvas pixels.',
                 },
                 smooth: {
                   type: 'boolean',
@@ -2111,6 +2101,25 @@ export function apply(ctx) {
         },
       },
       async execute(args, exec) {
+        const known = Object.keys(drawTool.parameters.properties.strokes.items.properties)
+        const strokes = Array.isArray(args?.strokes) ? args.strokes : []
+        const unknown = [...new Set(strokes.flatMap((stroke) => Object.keys(stroke ?? {})))].filter((key) => !known.includes(key))
+        if (unknown.length) {
+          const moved = unknown.filter((key) => MOVED_TO_SCRIPT[key])
+          const lost = unknown.filter((key) => !MOVED_TO_SCRIPT[key])
+          return { text: [
+            'Not painted.',
+            moved.length ? `These shapes are painted with canvas_script now (pixels, one script is one undo step): ${moved.map((key) => `${key} → ${MOVED_TO_SCRIPT[key]}`).join('; ')}.` : '',
+            lost.length ? `Unknown stroke field(s): ${lost.join(', ')}. A stroke takes ${known.join(', ')}.` : '',
+          ].filter(Boolean).join(' ') }
+        }
+        return drawTool.paint(args, exec)
+      },
+      /**
+       * Paint strokes, or run an action. Besides the public stroke fields, a stroke may be
+       * a shape a script asked for: `polygon` (pixel vertices) or `ellipse` ([cx, cy, rx, ry]).
+       */
+      async paint(args, exec) {
         const sessionId = exec?.agent?.session?.id
         if (!sessionId) return { text: CARD_TEXT.noSession }
 
@@ -2246,15 +2255,6 @@ export function apply(ctx) {
             if (boundedCenter[0] !== center[0] || boundedCenter[1] !== center[1]) pulledPoints += 1
             center = boundedCenter
             radii = radii.map((value) => (maxRadius ? Math.min(maxRadius, Math.max(0, value)) : Math.max(0, value)))
-            const from = Number(stroke?.from)
-            const to = Number(stroke?.to)
-            // `ring` (or an arc angle) means outline the ellipse instead of filling it.
-            const outline = stroke?.ring === true || Number.isFinite(from) || Number.isFinite(to)
-            if (outline) {
-              const start = Number.isFinite(from) ? from : 0
-              const end = Number.isFinite(to) ? to : start + 360
-              return { raw: ellipsePath(center, radii, start, end), curved: true, asRatio: false }
-            }
             // Not a clip: a soft or wet ellipse keeps its soft edge.
             const { points: fill, size } = ellipseFill(center, radii, stroke?.brushType ?? metaObject.brush?.type)
             return { raw: fill, curved: true, asRatio: false, size, contour: ellipsePath(center, radii, 0, 360).slice(0, -1) }
@@ -2290,9 +2290,7 @@ export function apply(ctx) {
         // Convert a single closed outline to pixel coordinates before sampling Béziers.
         // Straight segments and the joins between curves keep their authored corners.
         function filledPath(stroke) {
-          const filledEllipse = Array.isArray(stroke?.ellipse) && stroke.ring !== true &&
-            !Number.isFinite(Number(stroke.from)) && !Number.isFinite(Number(stroke.to))
-          if (stroke?.outline !== undefined && (!(stroke.fill || Array.isArray(stroke.polygon) || filledEllipse) ||
+          if (stroke?.outline !== undefined && (!(stroke.fill || Array.isArray(stroke.polygon) || Array.isArray(stroke.ellipse)) ||
               !/^#[0-9a-f]{6}$/i.test(stroke.outline?.color) || !Number.isFinite(stroke.outline?.size) ||
               stroke.outline.size < 1 || stroke.outline.size > 600)) {
             throw Error('Use outline with a filled shape, a #RRGGBB color and size 1–600.')
@@ -2318,10 +2316,8 @@ export function apply(ctx) {
         }
         /** Build the pigment path and, for a fill, its pixel-space clipping contour. */
         const planFor = (stroke) => {
-          const polygon = readPolygon(stroke)
-          const jitter = Math.max(0, Math.min(20, Number(stroke?.jitter) || 0))
-          if (polygon) {
-            const outline = jitter ? wobble([...polygon, polygon[0]], jitter, false) : polygon
+          const outline = readPolygon(stroke)
+          if (outline) {
             // Like an ellipse, the brush follows the shape, not the size asked: a quarter of
             // its narrow side, narrowing further only where the shape does. A thin brush
             // rings the inside with seams, one ring per pass.
@@ -2354,7 +2350,7 @@ export function apply(ctx) {
           if (wantsSmoothing) points = smoothPoints(points, curved ? 1 : 2)
           const taper = ['in', 'out', 'both'].includes(stroke?.taper) ? stroke.taper : undefined
           if (taper) points = applyTaper(points, taper)
-          return { points: wobble(points, jitter, !stroke.ellipse || Number.isFinite(stroke.from) || Number.isFinite(stroke.to)), contour }
+          return { points, contour }
         }
         const BRUSH_TYPES = ['watercolor', 'dry', 'splatter', 'circle', 'soft', 'flat']
         const PRESSURE_CURVES = ['linear', 'soft', 'firm', 'ink']
@@ -2376,7 +2372,6 @@ export function apply(ctx) {
         }
         const shapes = strokes.map((input) => {
           const stroke = { ...input }
-          const mirrored = stroke?.mirror === 'x' || stroke?.mirror === 'y' || stroke?.mirror === true
           const { points, clip, contour } = planFor(stroke)
           if (!points.length) return []
           const taper = ['in', 'out', 'both'].includes(stroke?.taper) ? stroke.taper : undefined
@@ -2400,17 +2395,13 @@ export function apply(ctx) {
             ops.push({ type:'stroke', points:[...contour, contour[0]], color:stroke.outline.color,
               size:stroke.outline.size, brushType:'circle', strength:100, wetness:0, drip:'off' })
           }
-          const reflect = path => path.map(([x,y,...pressure]) => stroke.mirror === 'y'
-            ? [x,canvasHeight-y,...pressure] : [canvasWidth-x,y,...pressure])
-          return mirrored
-            ? ops.concat(ops.map(op => ({ ...op, points:reflect(op.points), clip:op.clip && reflect(op.clip) })))
-            : ops
+          return ops
         }).filter((parts) => parts.length)
         // One call is one undo step: every stroke after the first joins its step, so an undo
         // takes back what the call painted, the unit the model thinks and corrects in.
         const ops = shapes.flat().map((op, index) => (index ? { ...op, joinsPrevious: true } : op))
         if (ops.length > 400) {
-          return { text: `That expands to ${ops.length} strokes, which is more than this tool will send in one call. Split it into smaller shapes or fewer polygon vertices.` }
+          return { text: `That expands to ${ops.length} strokes, which is more than this tool will send in one call. Split it into smaller calls.` }
         }
         // Waited for in proportion: the panel paints at a hand's pace, never faster.
         const acked = await dispatchAndWait(sessionId, ops.map(op => ({ ...op, layerId })), 20000 + ops.length * STROKE_PAINT_MS)
@@ -2440,7 +2431,7 @@ export function apply(ctx) {
 
     scope.tools.register({
       name: 'canvas_script',
-      description: `Paint by writing code: a short synchronous JavaScript script computes the paths and calls stroke(points, options) for each stroke. Best for anything regular or repeated (hatching, grass, hair, strokes that fade with distance, curves from a formula). The whole script is one undo step and needs a look first, like canvas_draw. At most ${SCRIPT_STROKE_LIMIT} strokes per script, each painted as real pigment at about half a second, so paint a part, look, then script the next part. Nothing is painted if the script throws; the reply names the line.`,
+      description: `Paint by writing code: a short synchronous JavaScript script computes the paths and calls stroke(points, options) for each stroke. Best for anything regular or repeated (hatching, grass, hair, strokes that fade with distance, curves from a formula), and the only way to paint a circle, ellipse, arc or polygon: fillEllipse(340, 200, 60, 60, { color: "#d33" }) fills a disc, stroke(arc(340, 200, 60, 60), { size: 3 }) draws its ring, fill([[100, 300], [220, 300], [160, 200]], { color: "#283" }) fills a triangle. The whole script is one undo step and needs a look first, like canvas_draw. At most ${SCRIPT_STROKE_LIMIT} strokes per script, each painted as real pigment at about half a second, so paint a part, look, then script the next part. Nothing is painted if the script throws; the reply names the line.`,
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -2448,7 +2439,7 @@ export function apply(ctx) {
         properties: {
           code: {
             type: 'string',
-            description: 'The script. Globals: canvas {width, height} in pixels; brush {type, size, strength, wetness, color}, the panel settings now; stroke(points, options) with points [[x, y] or [x, y, pressure 0-1], …] in canvas pixels, painted exactly as given (no smoothing), and options any of color, size, strength, wetness, spacing, brushType, tool, usePressure, pressureCurve, drip, dripAmount with the meanings they have in canvas_draw; print(…) to send values back. Path helpers return points to pass on: smooth(points), taper(points, "in"|"out"|"both"), arc(cx, cy, rx, ry, fromDeg, toDeg), path("x,y q x,y x,y"), wobble(points, pixels), mirror(points, "x"|"y"). Fills paint at once: fill(polygonOrPathString, options), fillEllipse(cx, cy, rx, ry, options), options without size, plus outline {color, size}. Standard JavaScript (Math, loops, functions) is available; the canvas cannot be read from inside a script.',
+            description: 'The script. Globals: canvas {width, height} in pixels; brush {type, size, strength, wetness, color}, the panel settings now; stroke(points, options) with points [[x, y] or [x, y, pressure 0-1], …] in canvas pixels, painted exactly as given (no smoothing), and options any of color, size, strength, wetness, spacing, brushType, tool, usePressure, pressureCurve, drip, dripAmount with the meanings they have in canvas_draw; print(…) to send values back. Path helpers return points, to pass to stroke: smooth(points) rounds a polyline into a curve (a three-point path is a sharp V without it); taper(points, "in"|"out"|"both") adds a pressure ramp; arc(cx, cy, rx, ry, fromDeg, toDeg) is an ellipse outline or part of one; path("x,y q x,y x,y") samples a curved path string; wobble(points, pixels) adds a hand tremor; mirror(points, "x"|"y") reflects about the canvas centre line. Fills paint at once, their brush sized to the shape, so their options take no size: fill(polygonOrPathString, options), fillEllipse(cx, cy, rx, ry, options), plus outline {color, size} for a line on the edge. Standard JavaScript (Math, loops, functions) is available; the canvas cannot be read from inside a script.',
           },
         },
       },
@@ -2480,7 +2471,7 @@ export function apply(ctx) {
         // shape rather than a path, and is wound exactly as canvas_draw winds one.
         const strokes = script.strokes.map((stroke) => (stroke.points
           ? { ...stroke, unit: 'pixels', smooth: false } : { ...stroke, unit: 'pixels' }))
-        const painted = await drawTool.execute({ strokes }, exec)
+        const painted = await drawTool.paint({ strokes }, exec)
         return { ...painted, text: `${painted.text}${printed}` }
       },
     })
