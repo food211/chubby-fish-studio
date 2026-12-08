@@ -96,7 +96,7 @@ export async function run() {
     for (const frame of frames) {
       const match = /data: (.*)\n\n/s.exec(frame)
       if (!match) continue
-      for (const op of JSON.parse(match[1]).ops) if (op.type === 'stroke' || op.type === 'undo' || op.type === 'redo') ops.push(op)
+      for (const op of JSON.parse(match[1]).ops) if (['stroke', 'undo', 'redo', 'layer'].includes(op.type)) ops.push(op)
     }
     return { text: result.text, image: result.image, ops }
   }
@@ -252,12 +252,19 @@ export async function run() {
   const nested = (schema) => Object.values(schema.properties ?? {}).some((p) => p.items?.type === 'array' || nested(p.items ?? {}) || nested(p))
   const offenders = [...tools.keys()].filter((name) => nested(tools.get(name).parameters ?? {}))
   g.check(offenders.length === 0, 'no tool parameter is an array of arrays', offenders.join(', '))
-  // The reply names the layer the paint landed on.
+  // With several layers, paint names its layer.
   await request('/mpx/canvas/push', 'POST', { sessionId: 'check', png: PIXEL, meta: { canvas: { width: 680, height: 572 },
     layers: { active: 3, items: [1, 2, 3].map((id) => ({ id, name: 'L' + id, visible: true, locked: false, opacity: 1, mix: 'push' })) } } })
   await tools.get('canvas_look').execute({}, exec)
-  const placed = await draw({ strokes: [{ path: '10,10 50,50' }] })
-  g.check(/Applied 1 brush stroke\(s\) on layer 3 "L3", the top of 3 layers\./.test(placed.text), 'the reply names the layer painted', placed.text)
+  const unplaced = await tools.get('canvas_draw').execute({ strokes: [{ path: '10,10 50,50' }] }, exec)
+  g.check(/say which one with layer/.test(unplaced.text) && /3 "L3"/.test(unplaced.text), 'with several layers a stroke must name its layer', unplaced.text)
+  const nowhere = await tools.get('canvas_script').execute({ code: 'stroke([[1, 1], [2, 2]])', layer: 9 }, exec)
+  g.check(/there is no layer 9/.test(nowhere.text), 'a layer that does not exist is refused', nowhere.text)
+  const placed = await draw({ layer: 1, strokes: [{ path: '10,10 50,50' }] })
+  g.check(placed.ops[0]?.type === 'layer' && placed.ops[0].action === 'select' && placed.ops[0].layer === 1
+    && placed.ops[1]?.type === 'stroke' && placed.ops[1].layerId === 1, 'naming another layer selects it ahead of the strokes', JSON.stringify(placed.ops.map((op) => op.type)))
+  const inPlace = await call('canvas_script', { code: 'stroke([[1, 1], [2, 2]])', layer: 3 })
+  g.check(inPlace.ops.length === 1 && inPlace.ops[0].layerId === 3, 'naming the active layer sends no select')
 
   streamRes.emit('close')
   return g.results

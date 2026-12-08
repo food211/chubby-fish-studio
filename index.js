@@ -185,7 +185,7 @@ const CANVAS_PROMPT = [
   'You cannot paint blind: `canvas_draw` refuses strokes until you have looked at the whole canvas this session, and again if the canvas has changed since that look (the user painted, undid, cleared, or the panel reloaded). After a refusal, look (a glance is enough), then draw — never retry it unchanged. Your own strokes and a confirmed clear let you continue painting directly.',
   '`canvas_script` paints from code you write: a short script computes the paths and calls `stroke(points, options)` per stroke, for anything regular or repeated; same guard, one undo step per script. Circles, ellipses, arcs and polygons are painted there too (`fillEllipse`, `arc`, `fill`), as are mirrored and wobbled lines; `canvas_draw` keeps free paths, curves, `fill: true` and `taper`.',
   '`canvas_draw` paints strokes, and also carries `smudge` plus the undo/redo/clear actions; every stroke lands in the user undo stack. Points are canvas pixels, or fractions of the canvas when every value is in 0-1 (a value a little outside, up to 1.25, still reads as a fraction and is pulled back onto the edge). Out-of-range numbers and coordinates are clamped to the nearest legal value and the reply lists what was corrected, so a stroke still paints instead of failing.',
-  `Strokes and Clear paint the active layer (canvas_state), which must be visible and unlocked; looks show the visible composite. At most ${LAYER_LIMIT} layers. \`canvas_layers\` (the "layers" group) edits them as the user can: give a part its own layer only if it may change alone, never one per stroke.`,
+  `Strokes and Clear go to the layer you name: with more than one layer, \`canvas_draw\` and \`canvas_script\` need \`layer\` (its id), and that layer must be visible and unlocked; looks show the visible composite. At most ${LAYER_LIMIT} layers. \`canvas_layers\` (the "layers" group) edits them as the user can: give a part its own layer only if it may change alone, never one per stroke.`,
   'Keep a call to a handful of strokes, about eight: a long or wide call that gets mangled costs the whole batch, while small calls lose only their own. A path can be the compact string "0.36,0.60 0.37,0.65", sturdier for long paths, and curves are curves — "… q cx,cy x,y" is one arc.',
   'Brush widths catch people out: a line comes out about 1.5-2x the size wide on every brush except flat (about 1x across its narrow side), and a watercolor lays down roughly half the pigment.',
   '**Before a new painting, load the `canvas-studio` skill** (the `skill` tool): it is this studio\'s manual — the working rhythm, the craft, every stroke field and shape, recording and export, selection, the known traps, and the shared painting memory. A single touch-up stroke does not need it. Everything about the studio that is long lives there or in the reference pages it indexes; this prompt only carries the rules that must never be missed.',
@@ -2029,6 +2029,7 @@ export function apply(ctx) {
             enum: ['undo', 'redo', 'clear', 'new'],
             description: 'Run one canvas action instead of painting strokes. undo takes back your last canvas_draw call whole (or the user\'s last stroke or layer edit, whichever came last) and replies with a fresh glance, which counts as your look. clear needs no permission and can be undone; check the result. new starts a fresh canvas: every layer, locked ones too, gives way to one blank layer and the selection is released, as one step that undo brings back; use it when the user asks to start over on a clean canvas. The first call only warns; repeat it with confirm: true to go ahead.',
           },
+          layer: { type: 'integer', description: 'The layer to paint on or clear, by id (canvas_state and every canvas_layers reply list them). Required as soon as the canvas has more than one layer; that layer becomes the active one, so no select is needed first.' },
           steps: { type: 'number', description: 'With undo or redo: how many steps, 1-20. Defaults to 1.' },
           confirm: { type: 'boolean', description: 'With new: true to go ahead after its warning. Without that warning first, it only warns.' },
           strokes: {
@@ -2118,11 +2119,24 @@ export function apply(ctx) {
         const sessionId = exec?.agent?.session?.id
         if (!sessionId) return { text: CARD_TEXT.noSession }
 
+        // Paint names its layer. With several layers a stroke on the wrong one looks like a
+        // stroke that never landed, so the call says where it goes instead of trusting
+        // whichever layer happens to be active.
         const layerState = snapshots.get(sessionId)?.meta?.layers
-        const layerId = layerState?.active
-        const layer = Array.isArray(layerState?.items) ? layerState.items.find(item => item?.id === layerId) : null
-        const layerChanged = 'The active layer changed or became unavailable during the request. Check canvas_state and look again before painting.'
+        const layerItems = Array.isArray(layerState?.items) ? layerState.items : []
+        const askedLayer = args?.layer ?? undefined
+        const layerId = askedLayer ?? layerState?.active
+        const layer = layerItems.find(item => item?.id === layerId) ?? null
+        const layerMissing = askedLayer !== undefined && !layer
+          ? `Nothing done: there is no layer ${askedLayer}.\n${describeLayers(layerState ?? {})}`
+          : askedLayer === undefined && layerItems.length > 1
+            ? `Nothing done: this canvas has ${layerItems.length} layers, so say which one with layer (an id below).\n${describeLayers(layerState)}`
+            : ''
+        // Sent ahead of the strokes in the same batch; the panel runs them in order.
+        const selectFirst = layer && layerId !== layerState?.active ? [{ type: 'layer', action: 'select', layer: layerId }] : []
+        const layerChanged = 'The layers changed or that layer became unavailable during the request. Check canvas_state and look again before painting.'
         const layerBlocked = layer && (layer.locked || !layer.visible)
+        const blockedText = `Nothing done: layer ${layerId} is ${layer?.locked ? 'locked' : 'hidden'}. Pick a visible, unlocked layer.`
         const action = typeof args?.action === 'string' ? args.action : ''
         if (action) {
           if (!['undo', 'redo', 'clear', 'new'].includes(action)) return { text: `Unknown action "${action}".` }
@@ -2156,8 +2170,9 @@ export function apply(ctx) {
             return { text: 'Started a fresh canvas: one blank layer, no selection. One undo brings the old layers back. Ready to paint.' }
           }
           if (action === 'clear') {
-            if (layerBlocked) return { text: 'Select a visible, unlocked layer before clearing.' }
-            const confirmed = await dispatchAndWait(sessionId, [{ type: action, layerId }])
+            if (layerMissing) return { text: layerMissing }
+            if (layerBlocked) return { text: blockedText }
+            const confirmed = await dispatchAndWait(sessionId, [...selectFirst, { type: action, layerId }])
             if (confirmed === null) return { text: CARD_TEXT.notOpen }
             if (confirmed?.layerUnavailable) { lastSeen.delete(sessionId); return { text: layerChanged } }
             if (!confirmed) {
@@ -2165,7 +2180,7 @@ export function apply(ctx) {
               return { text: 'Clear requested; the panel has not confirmed the new canvas. Check with canvas_glance before painting.' }
             }
             lastSeen.set(sessionId, stampOf(snapshots.get(sessionId)))
-            return { text: 'Cleared the active layer. Ready to paint.' }
+            return { text: `Cleared layer ${layerId}. Ready to paint.` }
           }
           const steps = Math.max(1, Math.min(20, Math.round(Number(args?.steps) || 1)))
           // The canvas moves under the model's feet, so the old look is void either way.
@@ -2182,7 +2197,8 @@ export function apply(ctx) {
 
         const refusal = drawGuardText(sessionId)
         if (refusal) return { text: refusal }
-        if (layerBlocked) return { text: 'Select a visible, unlocked layer before painting.' }
+        if (layerMissing) return { text: layerMissing }
+        if (layerBlocked) return { text: blockedText }
 
         let strokes = Array.isArray(args?.strokes) ? args.strokes : []
         if (!strokes.length) return { text: 'Nothing to do: pass strokes, or an action of undo, redo or clear.' }
@@ -2399,7 +2415,7 @@ export function apply(ctx) {
           return { text: `That expands to ${ops.length} strokes, which is more than this tool will send in one call. Split it into smaller calls.` }
         }
         // Waited for in proportion: the panel paints at a hand's pace, never faster.
-        const acked = await dispatchAndWait(sessionId, ops.map(op => ({ ...op, layerId })), 20000 + ops.length * STROKE_PAINT_MS)
+        const acked = await dispatchAndWait(sessionId, [...selectFirst, ...ops.map(op => ({ ...op, layerId }))], 20000 + ops.length * STROKE_PAINT_MS)
         if (acked === null) return { text: CARD_TEXT.notOpen }
         if (acked?.layerUnavailable) { lastSeen.delete(sessionId); return { text: layerChanged } }
         // Its own strokes are the one change it is allowed not to look at again; a timed
@@ -2419,14 +2435,7 @@ export function apply(ctx) {
         // polygon or a curve was still being expanded.
         if (pulledPoints) corrected(`${pulledPoints} point(s) outside the canvas were pulled onto the edge`)
         const fixed = corrections.length ? ` Corrected to a legal value: ${corrections.join('; ')}.` : ''
-        // Named every time: a stroke meant for another layer is the mistake that costs most
-        // to find afterwards, since paint under or over the wrong layer looks like no paint.
-        const items = Array.isArray(layerState?.items) ? layerState.items : []
-        const index = items.indexOf(layer)
-        const place = items.length < 2 ? '' : index === items.length - 1 ? `, the top of ${items.length} layers`
-          : index === 0 ? `, the bottom of ${items.length} layers` : `, ${index + 1} of ${items.length} from the bottom`
-        const where = layer ? ` on layer ${layer.id} "${layer.name}"${place}` : ''
-        return { text: `Applied ${parts.join(' and ')}${where}. ${tail} One undo takes the whole call back.${fixed}` }
+        return { text: `Applied ${parts.join(' and ')}. ${tail} One undo takes the whole call back.${fixed}` }
       },
     }
     scope.tools.register(drawTool)
@@ -2439,6 +2448,7 @@ export function apply(ctx) {
         additionalProperties: false,
         required: ['code'],
         properties: {
+          layer: { type: 'integer', description: 'The layer to paint on, by id (canvas_state and every canvas_layers reply list them). Required as soon as the canvas has more than one layer; that layer becomes the active one, so no select is needed first.' },
           code: {
             type: 'string',
             description: 'The script. Globals: canvas {width, height} in pixels; brush {type, size, strength, wetness, color}, the panel settings now; stroke(points, options) with points [[x, y] or [x, y, pressure 0-1], …] in canvas pixels, painted exactly as given (no smoothing), and options any of color, size, strength, wetness, spacing, brushType, tool, usePressure, pressureCurve, drip, dripAmount with the meanings they have in canvas_draw; print(…) to send values back. Path helpers return points, to pass to stroke: smooth(points) rounds a polyline into a curve (a three-point path is a sharp V without it); taper(points, "in"|"out"|"both") adds a pressure ramp; arc(cx, cy, rx, ry, fromDeg, toDeg) is an ellipse outline or part of one; path("x,y q x,y x,y") samples a curved path string; wobble(points, pixels) adds a hand tremor; mirror(points, "x"|"y") reflects about the canvas centre line. Fills paint at once, their brush sized to the shape, so their options take no size: fill(polygonOrPathString, options), fillEllipse(cx, cy, rx, ry, options), plus outline {color, size} for a line on the edge. Standard JavaScript (Math, loops, functions) is available; the canvas cannot be read from inside a script.',
@@ -2473,14 +2483,14 @@ export function apply(ctx) {
         // shape rather than a path, and is wound exactly as canvas_draw winds one.
         const strokes = script.strokes.map((stroke) => (stroke.points
           ? { ...stroke, unit: 'pixels', smooth: false } : { ...stroke, unit: 'pixels' }))
-        const painted = await drawTool.paint({ strokes }, exec)
+        const painted = await drawTool.paint({ strokes, layer: args?.layer }, exec)
         return { ...painted, text: `${painted.text}${printed}` }
       },
     })
 
     scope.tools.register({
       name: 'canvas_layers',
-      description: `Edit layers as the user can in the panel. At most ${LAYER_LIMIT} layers. Strokes paint the active layer; every edit but select is one undo step. canvas_state lists layers bottom first and the mix modes.`,
+      description: `Edit layers as the user can in the panel. At most ${LAYER_LIMIT} layers. Painting names its own layer (the layer argument of canvas_draw and canvas_script), so select is not needed before a stroke; every edit but select is one undo step. canvas_state lists layers bottom first and the mix modes.`,
       parameters: {
         type: 'object',
         additionalProperties: false,
