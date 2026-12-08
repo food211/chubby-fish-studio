@@ -22,7 +22,7 @@
 ## 画法对上工具
 
 - 硬边实色用 `circle` / `flat`，实芯带晕边用 `soft`，湿润的氛围和湿边用 `watercolor`，颗粒用 `splatter`，飞白用 `dry`。小号 `flat` + 间距 1 + 浓度 75–90 像铅笔。
-- 轻重靠压感：`points` 写成 `[x, y, pressure]` 并开 `usePressure`，或用 `taper` 收尖。
+- 轻重靠压感：`path` 里每个点后面加冒号写压感（`"120,80:0.4"`）并开 `usePressure`，或用 `taper` 收尖。
 - 涂抹像手指推颜料：短距离揉开两块颜色，长距离拉出方向。
 - 接着画相邻的颜色时，用 `canvas_sample` 取画布上实际混出来的色，不要凭印象。
 - 一块色需要整圈描边时，用同一笔的 `outline` 对齐。

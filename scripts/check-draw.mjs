@@ -209,7 +209,7 @@ export async function run() {
   g.check(same(await draw({ strokes: [{ path: leaf, fill: true, unit: 'pixels' }] }), await run(`fill('${leaf}')`)),
     'fill(path string) paints what a filled path paints')
   const bend = [[100, 400], [200, 300], [300, 420], [400, 330]]
-  g.check(same(await draw({ strokes: [{ points: bend, unit: 'pixels', taper: 'out' }] }),
+  g.check(same(await draw({ strokes: [{ path: bend.map((point) => point.join(',')).join(' '), unit: 'pixels', taper: 'out' }] }),
     await run(`stroke(taper(smooth(${JSON.stringify(bend)}), 'out'), { usePressure: true, pressureCurve: 'soft' })`)),
   'smooth and taper give the default rounding and the taper field')
   const ringed = await run('stroke(arc(300, 200, 80, 50), { size: 4 })\nstroke(arc(300, 200, 80, 50, 0, 90))')
@@ -243,6 +243,15 @@ export async function run() {
   const oldZoom = await zoomTool.execute({ from: [0.2, 0.3], to: [0.45, 0.55] }, exec)
   g.check(!/takes area/.test(zoomed.text) && /takes area/.test(oldZoom.text) && zoomTool.parameters.required.join() === 'area',
     'zoom reads one corner string and refuses anything else', zoomed.text.slice(0, 80))
+  // No tool takes bracketed pairs: the old forms are refused with the string form to use.
+  const oldSample = await tools.get('canvas_sample').execute({ points: [[10, 10]] }, exec)
+  const oldMask = await tools.get('canvas_mask').execute({ action: 'set', polygon: [[100, 100], [200, 120], [150, 180]] }, exec)
+  const oldPoints = await tools.get('canvas_draw').execute({ strokes: [{ points: [[10, 10], [50, 50]] }] }, exec)
+  g.check(/one string of/.test(oldSample.text) && /written as a path now/.test(oldMask.text) && /points is written as path now/.test(oldPoints.text),
+    'sample, selection and stroke points take strings only', [oldSample.text, oldMask.text, oldPoints.text].join(' | ').slice(0, 200))
+  const nested = (schema) => Object.values(schema.properties ?? {}).some((p) => p.items?.type === 'array' || nested(p.items ?? {}) || nested(p))
+  const offenders = [...tools.keys()].filter((name) => nested(tools.get(name).parameters ?? {}))
+  g.check(offenders.length === 0, 'no tool parameter is an array of arrays', offenders.join(', '))
   // The reply names the layer the paint landed on.
   await request('/mpx/canvas/push', 'POST', { sessionId: 'check', png: PIXEL, meta: { canvas: { width: 680, height: 572 },
     layers: { active: 3, items: [1, 2, 3].map((id) => ({ id, name: 'L' + id, visible: true, locked: false, opacity: 1, mix: 'push' })) } } })

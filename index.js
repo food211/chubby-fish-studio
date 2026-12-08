@@ -1737,11 +1737,11 @@ export function apply(ctx) {
     scope.tools.register({
       name: 'canvas_mask',
       description: 'Set a shared painting selection on this canvas, inspect it or clear it. Brush and smudge writes are clipped, including their soft edges. Use it whenever strokes must stay inside a boundary and what lies outside must not be touched. The dashed preview is not exported. Clear/undo/redo still act on the whole canvas. Selection lasts until released or the panel reloads. Jitter is sampled once when setting it.',
-      parameters: {type:'object',additionalProperties:false,properties:{
+      // No bracketed pairs: a model that mis-closes one ends its whole turn (see canvas_zoom).
+      parameters: {type:'object',properties:{
         action:{type:'string',enum:['set','clear','status']},
         rect:{type:'array',items:{type:'number'},description:'[x1,y1,x2,y2], opposite corners'},
-        polygon:{type:'array',items:{type:'array',items:{type:'number'}},description:'Straight-edged outline vertices, e.g. [[100,100],[200,120],[150,180]]'},
-        path:{type:'string',description:'An outline with curves, written like a filled path: x,y vertices joined by straight segments, q and c curves, optional final z. Example: 100,150 q 130,70 200,120 c 185,145 145,185 100,150'},
+        path:{type:'string',description:'Any other outline as one string, written like a filled path: x,y vertices joined by straight segments ("100,100 200,120 150,180" is a triangle), with q and c curves where the edge bends, optional final z. Example: 100,150 q 130,70 200,120 c 185,145 145,185 100,150'},
         unit:{type:'string',enum:['pixels','ratio']},
         jitter:{type:'number',minimum:0,maximum:20,description:'Edge wobble in canvas pixels, default 1. Use 0 for a precise edge.'}
       }},
@@ -1755,8 +1755,9 @@ export function apply(ctx) {
         let mask = null
         let pulled = false
         if (action === 'set') {
-          const shapes = ['rect','polygon','path'].filter((key) => args[key] !== undefined)
-          if (shapes.length !== 1) return {text:'Supply exactly one of rect, polygon or path.'}
+          if (args.polygon !== undefined) return {text:'Selection not set: polygon is written as a path now, its vertices in one string: path "100,100 200,120 150,180".'}
+          const shapes = ['rect','path'].filter((key) => args[key] !== undefined)
+          if (shapes.length !== 1) return {text:'Supply exactly one of rect or path.'}
           const {width,height} = entry.meta?.canvas || {}
           if (!width || !height) return {text:'Canvas dimensions unavailable.'}
           const toPixels = (coords) => {
@@ -1767,9 +1768,9 @@ export function apply(ctx) {
           try {
             if (args.path !== undefined) outline = closedOutline(args.path, toPixels)
             else {
-              const vertices = args.rect ? (args.rect.length === 4 ? [[args.rect[0],args.rect[1]],[args.rect[2],args.rect[1]],[args.rect[2],args.rect[3]],[args.rect[0],args.rect[3]]] : null) : args.polygon
-              if (!Array.isArray(vertices) || vertices.length<3 || !vertices.every(p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite))) throw Error(args.rect ? 'Expected rect as [x1,y1,x2,y2].' : 'Expected at least 3 finite coordinate pairs.')
-              outline = toPixels(vertices)
+              const r = args.rect
+              if (!Array.isArray(r) || r.length !== 4 || !r.every(Number.isFinite)) throw Error('Expected rect as [x1,y1,x2,y2].')
+              outline = toPixels([[r[0],r[1]],[r[2],r[1]],[r[2],r[3]],[r[0],r[3]]])
             }
           } catch (error) {
             return {text:'Selection not set: ' + error.message}
@@ -2037,14 +2038,9 @@ export function apply(ctx) {
               type: 'object',
               // Unknown fields are refused by execute, which can say where a moved one went.
               properties: {
-                points: {
-                  type: 'array',
-                  description: 'Path points: [x, y] or [x, y, pressure 0-1]. Canvas pixels, or fractions of the canvas when every value is in 0-1. Give points or path.',
-                  items: { type: 'array', items: { type: 'number' } },
-                },
                 path: {
                   type: 'string',
-                  description: 'The same path as one string, sturdier for long paths: "0.36,0.60 0.37,0.65", optional pressure after a colon. A lone q or c makes the next two or three points a Bézier: "0.30,0.40 q 0.50,0.10 0.70,0.40" is one arc.',
+                  description: 'The path as one string of x,y points: "0.36,0.60 0.37,0.65", canvas pixels, or fractions of the canvas when every value is in 0-1; optional pressure 0-1 after a colon ("0.40,0.70:0.4"). A lone q or c makes the next two or three points a Bézier: "0.30,0.40 q 0.50,0.10 0.70,0.40" is one arc.',
                 },
                 fill: { type: 'boolean', description: 'With path: close the outline and fill it in one stroke, with a brush sized to the shape (size does not apply). Mix straight segments with q and c curves; optional final z. Example: 100,150 q 130,70 200,120 c 185,145 145,185 100,150.' },
                 outline: {
@@ -2103,9 +2099,10 @@ export function apply(ctx) {
         const unknown = [...new Set(strokes.flatMap((stroke) => Object.keys(stroke ?? {})))].filter((key) => !known.includes(key))
         if (unknown.length) {
           const moved = unknown.filter((key) => MOVED_TO_SCRIPT[key])
-          const lost = unknown.filter((key) => !MOVED_TO_SCRIPT[key])
+          const lost = unknown.filter((key) => !MOVED_TO_SCRIPT[key] && key !== 'points')
           return { text: [
             'Not painted.',
+            unknown.includes('points') ? 'points is written as path now, one string: "x,y x,y", pressure after a colon ("x,y:0.5").' : '',
             moved.length ? `These shapes are painted with canvas_script now (pixels, one script is one undo step): ${moved.map((key) => `${key} → ${MOVED_TO_SCRIPT[key]}`).join('; ')}.` : '',
             lost.length ? `Unknown stroke field(s): ${lost.join(', ')}. A stroke takes ${known.join(', ')}.` : '',
           ].filter(Boolean).join(' ') }
@@ -2114,7 +2111,8 @@ export function apply(ctx) {
       },
       /**
        * Paint strokes, or run an action. Besides the public stroke fields, a stroke may be
-       * a shape a script asked for: `polygon` (pixel vertices) or `ellipse` ([cx, cy, rx, ry]).
+       * what a script asked for: `points` ([[x, y] or [x, y, pressure], …]), or a shape,
+       * `polygon` (pixel vertices) or `ellipse` ([cx, cy, rx, ry]).
        */
       async paint(args, exec) {
         const sessionId = exec?.agent?.session?.id
@@ -2576,16 +2574,16 @@ export function apply(ctx) {
 
     scope.tools.register({
       name: 'canvas_sample',
-      description: 'Read the exact colour of one or more canvas pixels. Use it instead of guessing colours from the picture: [x, y] in canvas pixels, returns #RRGGBB and rgb for each point.',
+      description: 'Read the exact colour of one or more canvas pixels. Use it instead of guessing colours from the picture: points "120,80 340,210" in canvas pixels, returns #RRGGBB and rgb for each point.',
       parameters: {
         type: 'object',
         additionalProperties: false,
         required: ['points'],
         properties: {
+          // One string, not bracketed pairs: see canvas_zoom.
           points: {
-            type: 'array',
-            description: 'Points to sample, each [x, y] in canvas pixels.',
-            items: { type: 'array', items: { type: 'number' } },
+            type: 'string',
+            description: 'Points to sample in canvas pixels, as one string: "x,y x,y …", at most 24, e.g. "120,80 340,210".',
           },
         },
       },
@@ -2596,8 +2594,12 @@ export function apply(ctx) {
       async execute(args, exec) {
         const sessionId = exec?.agent?.session?.id
         if (!sessionId) return { text: CARD_TEXT.noSession }
-        const points = Array.isArray(args?.points) ? args.points.slice(0, 24) : []
-        if (!points.length) return { text: 'No points were given.' }
+        const pairs = typeof args?.points === 'string' ? args.points.trim().split(/\s+/).filter(Boolean).map((pair) => pair.split(',').map(Number)) : []
+        if (!pairs.length || !pairs.every((pair) => pair.length === 2 && pair.every(Number.isFinite))) {
+          return { text: 'Nothing sampled: points is one string of "x,y" pairs in canvas pixels, separated by spaces, e.g. "120,80 340,210".' }
+        }
+        if (pairs.length > 24) return { text: `Nothing sampled: ${pairs.length} points, at most 24 in one call.` }
+        const points = pairs
         const id = `sample-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
         const pending = new Promise((resolve) => {
           const timer = setTimeout(() => { pendingSamples.delete(id); resolve(undefined) }, 3000)
