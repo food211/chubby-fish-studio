@@ -946,6 +946,7 @@ return {
     sample: __mpxSample,
     clearCanvas: __mpxClearCanvas,
     erase: __mpxErase,
+    gradient: __mpxGradient,
     setEraser: __mpxSetEraser,
     undo: function () { try { undo(); } catch (_error) {} },
     redo: function () { try { redo(); } catch (_error) {} },
@@ -1029,7 +1030,7 @@ vendor = replaceOnce(vendor, '    painter.writeFromPixels(newPixels, newCanvasW,
 vendor = 'let painter = null;\n' + vendor
 vendor += '\n' + readFileSync(join(HERE, 'mask-runtime.js'), 'utf8') + '\n'
 vendor += '\n' + readFileSync(join(HERE, 'layers-runtime.js'), 'utf8').replace('__MPX_LAYER_LIMIT__', String(LAYER_LIMIT)) + '\n'
-vendor += '\n' + readFileSync(join(HERE, 'eraser-runtime.js'), 'utf8') + '\n'
+vendor += '\n' + readFileSync(join(HERE, 'pixel-runtime.js'), 'utf8') + '\n'
 vendor += API_TAIL
 
 // ------------------------------------------------------------------ css

@@ -100,7 +100,7 @@ export async function run() {
       if (!match) continue
       for (const op of JSON.parse(match[1]).ops) {
         sent.push(op)
-        if (['stroke', 'undo', 'redo', 'layer', 'erase'].includes(op.type)) ops.push(op)
+        if (['stroke', 'undo', 'redo', 'layer', 'erase', 'gradient'].includes(op.type)) ops.push(op)
       }
     }
     return { text: result.text, image: result.image, images: result.images, ops, sent }
@@ -331,6 +331,15 @@ export async function run() {
   g.check(curve && curve.points.length > 3 && curve.points.at(-1).length === 3 && curve.points.at(-1)[2] < 1
     && /That area now/.test(shaped.text),
     'a script stroke takes smooth and taper as options, and see() a fraction string', shaped.text.slice(0, 200))
+  // A gradient is one op for the panel, which mixes the colours between the stops.
+  const shade = await call('canvas_script', { layer: 2, see: 'none', code: 'fillGradient(arc(300, 300, 80, 60), { center: [270, 270], radius: [120, 90], colors: ["#ffd9a0", "#c2833c"] })\nfillGradient("0,0 100,0 100,50 0,50", { from: [0, 0], to: [100, 0], colors: ["#112233", "#445566", "#778899"] })' })
+  const fills = shade.ops.filter((op) => op.type === 'gradient')
+  const badShade = await tools.get('canvas_script').execute({ layer: 2, code: 'fillGradient(arc(300, 300, 80, 60), { from: [0, 0], to: [0, 0], colors: ["#ffd9a0", "#c2833c"] })' }, exec)
+  g.check(fills.length === 2 && fills[0].layerId === 2 && fills[0].points.length > 8 && fills[0].gradient.center[0] === 270
+    && fills[0].gradient.radius[1] === 90 && fills[1].gradient.colors.length === 3 && fills[1].gradient.from[0] === 0
+    && !fills[0].joinsPrevious && fills[1].joinsPrevious && /2 gradient fill/.test(shade.text)
+    && /from and to are the same point/.test(badShade.text),
+    'fillGradient sends one gradient op per shape, in the script\'s undo step', shade.text + ' | ' + badShade.text.slice(0, 120))
   // The eraser is also a tool a stroke can hold: a line rubs a band, a filled shape its inside.
   const wiped = await call('canvas_draw', { layer: 2, see: 'none', strokes: [
     { tool: 'erase', path: '100,100 200,100', size: 24 },

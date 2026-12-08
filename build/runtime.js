@@ -548,7 +548,7 @@ __MPX_VENDOR__
             if (op.type === 'mask') {
               controller.api.setMask(op.mask);
               controller.maskRelease.hidden = !op.mask;
-            } else if ((op.type === 'stroke' || op.type === 'clear' || op.type === 'erase') &&
+            } else if ((op.type === 'stroke' || op.type === 'clear' || op.type === 'erase' || op.type === 'gradient') &&
                 (layerUnavailable || (op.layerId != null && op.layerId !== controller.api.state().layers?.active))) {
               layerUnavailable = true;
             } else if (op.type === 'stroke') {
@@ -560,9 +560,13 @@ __MPX_VENDOR__
               // occasionally lost one, and back-to-back strokes looked like one smear.
               await new Promise((resolve) => window.setTimeout(resolve, STROKE_GAP_MS));
             } else if (op.type === 'erase') {
-              // A closed outline, or a line with a width: see eraser-runtime.js.
+              // A closed outline, or a line with a width: see pixel-runtime.js.
               const result = controller.api.erase(op.line ? { path: op.points || [], size: op.size } : { outline: op.points || [] }, op);
               if (result && result.ok) { if (result.erased) { applied += 1; agentMutated = true; } }
+              else layerUnavailable = true;
+            } else if (op.type === 'gradient') {
+              const result = controller.api.gradient(op.points || [], op.gradient, op);
+              if (result && result.ok) { if (result.filled) { applied += 1; agentMutated = true; } }
               else layerUnavailable = true;
             } else if (op.type === 'undo') {
               controller.api.undo();

@@ -88,7 +88,7 @@ function lineOf(error) {
  * @param {string} code - the script.
  * @param {{ canvas: { width: number, height: number }, brush: object }} env - what the script may read.
  * @returns {{ steps: object[], strokes: object[], printed: string }} what the script asked
- *   for, in order: each step is `{ stroke }`, `{ erase }`, `{ layer }`, `{ addLayer }`, `{ select }` or `{ see }`.
+ *   for, in order: each step is `{ stroke }`, `{ erase }`, `{ gradient }`, `{ layer }`, `{ addLayer }`, `{ select }` or `{ see }`.
  */
 export function runStrokeScript(code, env) {
   if (typeof code !== 'string' || !code.trim()) throw new StrokeScriptError('the script is empty')
@@ -253,6 +253,47 @@ export function runStrokeScript(code, env) {
         const polygon = pathOf(shape, 'erase').map(([x, y]) => [x, y])
         if (polygon.length < 3) throw new TypeError('erase(shape): a polygon needs at least three vertices')
         steps.push({ erase: { polygon } })
+      }
+      erases += 1
+    },
+    /**
+     * Fill a closed shape with colours running into one another, mixed as pigment.
+     * Linear: { from: [x, y], to: [x, y], colors }. Radial: { center: [x, y], radius, colors },
+     * the first colour at the centre; a radius pair [rx, ry] makes it an ellipse.
+     */
+    fillGradient(shape, gradient) {
+      afterSee('fillGradient')
+      if (strokes.length + erases >= SCRIPT_STROKE_LIMIT) {
+        throw new RangeError(`more than ${SCRIPT_STROKE_LIMIT} strokes in one script; paint this part, look, then run the next part`)
+      }
+      const usage = 'fillGradient(shape, { from: [x, y], to: [x, y], colors }) or fillGradient(shape, { center: [x, y], radius, colors })'
+      if (gradient === null || typeof gradient !== 'object' || Array.isArray(gradient)) throw new TypeError(usage)
+      const unknown = Object.keys(gradient).filter((key) => !['from', 'to', 'center', 'radius', 'colors'].includes(key))
+      if (unknown.length) throw new TypeError(`fillGradient: unknown ${unknown.join(', ')}; ${usage}`)
+      const point = (value) => Array.isArray(value) && value.length === 2 && value.every((n) => typeof n === 'number' && Number.isFinite(n))
+      const { colors } = gradient
+      if (!Array.isArray(colors) || colors.length < 2 || colors.length > 8 || !colors.every((color) => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color))) {
+        throw new TypeError('fillGradient: colors is two to eight #RRGGBB colours, spread evenly along the gradient')
+      }
+      const spec = { colors: [...colors] }
+      if (gradient.center !== undefined) {
+        const radius = Array.isArray(gradient.radius) ? gradient.radius : [gradient.radius, gradient.radius]
+        if (!point(gradient.center) || !point(radius) || !(radius[0] > 0 && radius[1] > 0) || gradient.from !== undefined || gradient.to !== undefined) throw new TypeError(usage)
+        spec.center = [...gradient.center]
+        spec.radius = [...radius]
+      } else {
+        if (!point(gradient.from) || !point(gradient.to) || gradient.radius !== undefined) throw new TypeError(usage)
+        if (gradient.from[0] === gradient.to[0] && gradient.from[1] === gradient.to[1]) throw new TypeError('fillGradient: from and to are the same point')
+        spec.from = [...gradient.from]
+        spec.to = [...gradient.to]
+      }
+      if (typeof shape === 'string') {
+        if (!parsePath(shape, true).points.length) throw new TypeError('fillGradient(shape): no points could be read from the path string')
+        steps.push({ gradient: { path: shape, ...spec } })
+      } else {
+        const polygon = pathOf(shape, 'fillGradient').map(([x, y]) => [x, y])
+        if (polygon.length < 3) throw new TypeError('fillGradient(shape): a polygon needs at least three vertices')
+        steps.push({ gradient: { polygon, ...spec } })
       }
       erases += 1
     },
