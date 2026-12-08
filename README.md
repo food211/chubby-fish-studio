@@ -9,7 +9,7 @@
 
 **右侧栏里一张你和 AI 共用的画布**：真实的颜料混色、真实的湿画扩散。和你的AI在同一块画布上一起作画吧。
 
-MIT · v0.13.1 · [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 插件 · [English](README.en.md)
+MIT · v0.14.0 · [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 插件 · [English](README.en.md)
 
 > 用下来有问题、想许愿新功能，或者想看看别人画了什么：[在 Discussions 的插件帖里聊](https://github.com/deepseek-ai/deepseek-harness/discussions/13604)。
 
@@ -75,7 +75,7 @@ MIT · v0.13.1 · [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-har
 - 也可以用 DSH 自带的 **Plugins → Discover**：在 **Index sources** 里加上 `https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json`，从那里装，以后也在那里更新。
 - 用上面地址直接装的，升级时在 **Plugins** 页面卸载，再用同一个地址装一次。
 
-每一版改了什么见 [Releases](https://github.com/food211/chubby-fish-studio/releases)。你的画、图层和设置存在 DSH 的数据目录（`~/.dsh`）里，不在插件里，升级、重装后都还在。想固定在某个版本，在地址后面加版本号，例如 `github:food211/chubby-fish-studio#v0.13.1`。
+每一版改了什么见 [Releases](https://github.com/food211/chubby-fish-studio/releases)。你的画、图层和设置存在 DSH 的数据目录（`~/.dsh`）里，不在插件里，升级、重装后都还在。想固定在某个版本，在地址后面加版本号，例如 `github:food211/chubby-fish-studio#v0.14.0`。
 
 ## 和它一起画
 
