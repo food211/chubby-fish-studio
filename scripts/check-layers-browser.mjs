@@ -69,14 +69,11 @@ try {
     args: process.env.BROWSER_GL === 'hardware' ? [] : ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
   })
   const page = await browser.newPage({ viewport: { width: 860, height: 820 } })
-  // A headless browser cannot show a file dialog; this run takes the plain download path.
-  // The dialogs themselves are covered by check-project-files.mjs.
-  await page.addInitScript(() => { window.showSaveFilePicker = undefined; window.showOpenFilePicker = undefined })
   const errors = []
   page.on('pageerror', error => errors.push(String(error)))
   page.on('console', message => {
     // '[mpx]' warnings mark a degraded path, e.g. layer encoding off the worker.
-    if (message.type() === 'error' || (message.type() === 'warning' && message.text().startsWith('[mpx]') && !message.text().includes('no file dialogs here'))) {
+    if (message.type() === 'error' || (message.type() === 'warning' && message.text().startsWith('[mpx]'))) {
       errors.push(message.text())
     }
   })
@@ -244,11 +241,14 @@ try {
   assert.deepEqual(await sample(), km)
   if (process.env.LAYER_SCREENSHOT) await page.screenshot({ path: process.env.LAYER_SCREENSHOT })
 
-  const downloadPromise = page.waitForEvent('download')
+  // Saved through the panel's own dialog, into the default project folder.
   await ui('export').click()
-  const projectFile = join(work, 'test.cfs')
-  await (await downloadPromise).saveAs(projectFile)
-  const exportedProject = JSON.parse(await readFile(projectFile, 'utf8'))
+  await page.locator('[data-cfs-project-name]').fill('test')
+  await page.locator('[data-cfs-projects-action="save"]').click()
+  await page.locator('[data-cfs-projects]').waitFor({ state: 'detached' })
+  const projectFile = join(work, 'canvas-projects', 'test.cfs')
+  const { unpackProjectFile } = await import(new URL('../project-file.js', import.meta.url).href)
+  const exportedProject = await unpackProjectFile(new Uint8Array(await readFile(projectFile)))
   // The host is the only saved copy: the state file names each picture, the .cfs
   // file carries them inline, and the settings agree.
   assert(await run(() => pushTestStudio()))
@@ -298,7 +298,8 @@ try {
   await edit('select', bottom)
   assert.deepEqual(await raster(170 + dx, 160 + dy), blueRaster)
   await open()
-  await page.locator('.cfs-layer-actions input[type=file]').setInputFiles(projectFile)
+  await ui('import').click()
+  await page.locator('[data-cfs-project="test.cfs"]').click()
   await page.waitForFunction(() => studio.api.state().canvas.width === 680 && studio.api.state().layers.active > 1)
   assert.deepEqual(await sample(), km)
   assert.deepEqual(await raster(), yellow)

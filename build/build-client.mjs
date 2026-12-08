@@ -943,6 +943,7 @@ return {
     },
     recorder: __mpxRecorder,
     onSavePicture: function (callback) { __mpxPictureSaver = callback; },
+    projectFile: { pack: packProjectFile, unpack: unpackProjectFile, isPng, bytesOfDataUrl, suffix: PROJECT_FILE_SUFFIX },
     nextFrame: __mpxNextFrame,
     flush: function () {
         // Commit whatever the painter still has queued, so a capture cannot read a
@@ -1072,6 +1073,8 @@ vendor += '\n' + readFileSync(join(HERE, 'strokelog-runtime.js'), 'utf8') + '\n'
 // One file works the mirrored places out for the host and for the panel alike.
 vendor += '\n' + readFileSync(join(PKG_ROOT, 'symmetry.js'), 'utf8').replace(/^export /gm, '') + '\n'
 vendor += '\n' + readFileSync(join(HERE, 'symmetry-runtime.js'), 'utf8') + '\n'
+// The project file format is plain code with no panel in it, so the checks run it as is.
+vendor += '\n' + readFileSync(join(PKG_ROOT, 'project-file.js'), 'utf8').replace(/^export /gm, '') + '\n'
 vendor += API_TAIL
 
 // ------------------------------------------------------------------ css
@@ -1245,6 +1248,64 @@ const OVERRIDES = `
 }
 .mpx-modal[hidden] { display: none; }
 .cfs-fresh-text { margin: 12px 0 0; }
+/* The project dialogs: a folder of projects, shown by their thumbnails. */
+.mpx-modal-card.cfs-projects-card { width: min(560px, calc(100% - 24px)); }
+.cfs-projects-folder {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border, #41454a);
+}
+.cfs-projects-folder .mpx-path { flex: 1 1 auto; min-width: 0; }
+.cfs-projects-folder-btns { display: flex; gap: 6px; flex: 0 0 auto; }
+.cfs-projects-folder-btns .mpx-pick-btn { margin-left: 0; padding: 0 8px; white-space: nowrap; }
+.cfs-projects-card .mpx-modal-body { padding: 12px 16px; gap: 10px; min-height: 120px; }
+.cfs-project-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); gap: 10px; }
+.cfs-project {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 6px;
+    min-width: 0;
+    border: 1px solid var(--border, #41454a);
+    border-radius: 8px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+.cfs-project:hover, .cfs-project:focus-visible { background: #3a3d41; border-color: var(--accent, #6ea8fe); outline: none; }
+.cfs-project[aria-busy="true"] { opacity: 0.6; }
+.cfs-project-picture {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    aspect-ratio: 4 / 3;
+    border-radius: 5px;
+    background: #f4f1ea;
+    color: #6b6f75;
+    font-size: 11px;
+    text-align: center;
+    overflow: hidden;
+}
+.cfs-project-picture img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.cfs-project-name { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cfs-project-when { font-size: 10.5px; color: var(--muted, #a5aab0); }
+.cfs-projects-empty { margin: 8px 0; color: var(--muted, #a5aab0); text-align: center; }
+.cfs-projects-status { margin: 0; padding: 0 16px; min-height: 0; font-size: 12px; color: #f0b86c; overflow-wrap: anywhere; }
+.cfs-projects-status:not(:empty) { padding-bottom: 8px; }
+.cfs-project-name-input {
+    height: 30px;
+    padding: 0 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border, #41454a);
+    background: #1f2123;
+    color: inherit;
+    font: inherit;
+}
+.cfs-project-name-input:focus { outline: none; border-color: var(--accent, #6ea8fe); }
 /* Head and foot stay put; only the body between them scrolls. */
 .mpx-modal-card {
     width: min(360px, calc(100% - 24px));

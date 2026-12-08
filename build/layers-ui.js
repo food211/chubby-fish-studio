@@ -323,64 +323,355 @@
         return controls;
         }
 
-        const files = doc.createElement('div');
-        files.className = 'cfs-layer-actions';
-        const picker = doc.createElement('input');
-        picker.type = 'file';
-        picker.accept = '.cfs,application/json';
-        picker.hidden = true;
-        // Save and open share one remembered folder: the browser keeps the last folder
-        // used under this id and opens both dialogs there the next time.
-        const PROJECT_DIALOG = {
-          id: 'cfs-project',
-          types: [{ description: word('Chubby Fish project', '肥鱼画室项目'), accept: { 'application/json': ['.cfs'] } }],
-        };
-        const saveProject = () => {
-          const project = api.project();
-          if (!project) return;
-          saveThroughDialog(bodyEl, {
-            ...PROJECT_DIALOG,
-            name: 'chubby-fish-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '.cfs',
-            blob: () => new Blob([JSON.stringify(project)], { type: 'application/json' }),
-          });
-        };
-        const openProjectFile = async (file) => {
+        // ---- project files
+        // Projects live in one folder the panel remembers. The system's own file dialog
+        // cannot draw a thumbnail for a format it does not know, so saving and opening
+        // happen in the panel's dialogs, which show that folder with its thumbnails; the
+        // host reads and writes it. A file elsewhere is still reached through the
+        // system dialog.
+        const describe = word('Chubby Fish project', '肥鱼画室项目');
+        const ELSEWHERE = { id: 'cfs-project', types: [{ description: describe, accept: { 'application/x-chubby-fish-project': ['.cfs'] } }] };
+        const projectFolder = () => (controller.settings || {}).projectDir || '';
+        const reasonOf = (error) => String(error && error.message || error);
+
+        /** Ask the host about the project folder; a refusal comes back as an Error. */
+        const projects = async (payload) => {
+          let reply = null;
           try {
-            const imported = await api.importProject(JSON.parse(await file.text()));
+            const response = await fetch('/mpx/canvas/projects', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ dir: projectFolder(), ...payload }),
+            });
+            reply = await response.json();
+          } catch (error) {
+            throw new Error(word('the host did not answer', '宿主没有回应'));
+          }
+          if (!reply || (!reply.ok && reply.reason !== 'exists')) throw new Error((reply && reply.reason) || word('the host did not answer', '宿主没有回应'));
+          return reply;
+        };
+
+        /** A small PNG of the painting, from the full-size picture of it. */
+        const thumbnailOf = (dataUrl) => new Promise((resolve, reject) => {
+          const image = new window.Image();
+          image.onload = () => {
+            const scale = Math.min(1, 320 / Math.max(image.width, image.height));
+            const small = doc.createElement('canvas');
+            small.width = Math.max(1, Math.round(image.width * scale));
+            small.height = Math.max(1, Math.round(image.height * scale));
+            small.getContext('2d').drawImage(image, 0, 0, small.width, small.height);
+            resolve(api.projectFile.bytesOfDataUrl(small.toDataURL('image/png')));
+          };
+          image.onerror = () => reject(new Error(word('the canvas could not be read', '读不到画布')));
+          image.src = dataUrl;
+        });
+
+        /** Load a project file's bytes into the canvas. Returns whether it loaded. */
+        const openProjectBytes = async (bytes) => {
+          try {
+            const imported = await api.importProject(await api.projectFile.unpack(bytes));
             if (imported) {
               controller.agentDirty = false;
               schedulePush(controller, 0);
-            } else panelNotice(bodyEl, word('Finish the current stroke before opening a project.', '请先结束当前笔触，再打开项目。'));
+              return true;
+            }
+            panelNotice(bodyEl, word('Finish the current stroke before opening a project.', '请先结束当前笔触，再打开项目。'));
           } catch (error) {
             console.warn('[mpx] project import failed', error);
-            panelNotice(bodyEl, word('Could not open this layer project.', '无法打开此图层项目。'));
+            panelNotice(bodyEl, word('Could not open this project: ', '打不开这个项目：') + reasonOf(error));
           }
+          return false;
         };
-        const openProject = async () => {
-          if (!hasFileDialogs()) { sayNoFileDialogs(bodyEl); picker.click(); return; }
-          let handles;
+
+        /**
+         * The frame both project dialogs share: a title, the folder with its buttons, a
+         * body, and a foot.
+         * @returns {{ modal, body, foot, status, dismiss, onFolder }} onFolder is set by the
+         *   caller and runs after the folder changed.
+         */
+        const projectFrame = (title) => {
+          const root = bodyEl.getRootNode();
+          root.querySelector('[data-cfs-projects]')?.remove();
+          const modal = doc.createElement('div');
+          modal.className = 'mpx-modal';
+          modal.dataset.cfsProjects = '';
+          modal.innerHTML = '<div class="mpx-modal-card cfs-projects-card" role="dialog" aria-modal="true" aria-labelledby="cfs-projects-title" tabindex="-1">'
+            + '<header class="mpx-modal-head"><h3 id="cfs-projects-title"></h3></header>'
+            + '<div class="cfs-projects-folder"><p class="mpx-path" data-cfs-folder></p>'
+            + '<div class="cfs-projects-folder-btns"><button type="button" class="mpx-pick-btn" data-cfs-folder-pick></button>'
+            + '<button type="button" class="mpx-pick-btn" data-cfs-folder-open></button></div></div>'
+            + '<div class="mpx-modal-body" data-cfs-body></div>'
+            + '<p class="cfs-projects-status" data-cfs-status role="status"></p>'
+            + '<footer class="mpx-actions" data-cfs-foot></footer></div>';
+          modal.querySelector('h3').textContent = title;
+          const frame = {
+            modal,
+            body: modal.querySelector('[data-cfs-body]'),
+            foot: modal.querySelector('[data-cfs-foot]'),
+            status: modal.querySelector('[data-cfs-status]'),
+            folder: modal.querySelector('[data-cfs-folder]'),
+            dismiss: () => modal.remove(),
+            onFolder: () => {},
+          };
+          const pick = modal.querySelector('[data-cfs-folder-pick]');
+          const show = modal.querySelector('[data-cfs-folder-open]');
+          pick.textContent = word('Change folder…', '换文件夹…');
+          show.textContent = word('Show in file manager', '在文件夹中显示');
+          pick.addEventListener('click', async () => {
+            const picker = controller.ctx && controller.ctx.uiWorkspace;
+            if (!picker || typeof picker.pickDirectory !== 'function') {
+              frame.status.textContent = word('This app offers no folder picker, so the folder cannot be changed here.', '这个环境没有目录选择器，这里换不了文件夹。');
+              return;
+            }
+            try {
+              const picked = await picker.pickDirectory();
+              if (typeof picked !== 'string' || !picked) return;
+              controller.settings = Object.assign({}, controller.settings, { projectDir: picked });
+              saveSettings(controller.settings);
+              frame.status.textContent = '';
+              frame.onFolder();
+            } catch (error) {
+              frame.status.textContent = word('The folder picker failed: ', '目录选择器出错：') + reasonOf(error);
+            }
+          });
+          show.addEventListener('click', async () => {
+            const reply = await openRecordFolder(frame.folder.textContent);
+            if (!reply || !reply.ok) frame.status.textContent = word('Could not open the folder: ', '打开文件夹失败：') + ((reply && reply.reason) || word('the host did not answer', '宿主没有回应'));
+          });
+          modal.addEventListener('click', (event) => { if (event.target === modal) frame.dismiss(); });
+          modal.addEventListener('keydown', (event) => {
+            // Keys typed here are for this dialog, not shortcuts for the canvas under it.
+            event.stopPropagation();
+            if (event.key === 'Escape') frame.dismiss();
+          });
+          root.appendChild(modal);
+          modal.querySelector('.mpx-modal-card').focus();
+          return frame;
+        };
+        const footButton = (frame, text, key, run, primary = false) => {
+          const node = doc.createElement('button');
+          node.type = 'button';
+          node.textContent = text;
+          node.dataset.cfsProjectsAction = key;
+          if (primary) node.setAttribute('data-mpx-apply', '');
+          node.addEventListener('click', run);
+          frame.foot.append(node);
+          return node;
+        };
+
+        /** Fill a dialog's body with the folder's projects, thumbnails arriving one by one. */
+        const showProjects = async (frame, onPick) => {
+          frame.body.replaceChildren();
+          let listing;
           try {
-            handles = await window.showOpenFilePicker(PROJECT_DIALOG);
+            listing = await projects({ action: 'list' });
           } catch (error) {
-            if (error?.name === 'AbortError') return;
-            console.error('[mpx] project open dialog failed', error);
-            panelNotice(bodyEl, word('Could not open the file dialog: ', '打不开文件对话框：') + (error?.message || error));
+            frame.folder.textContent = projectFolder();
+            frame.status.textContent = word('Could not read the folder: ', '读不了这个文件夹：') + reasonOf(error);
+            return [];
+          }
+          frame.folder.textContent = listing.dir;
+          if (!listing.items.length) {
+            const empty = doc.createElement('p');
+            empty.className = 'cfs-projects-empty';
+            empty.textContent = word('No projects in this folder yet.', '这个文件夹里还没有项目。');
+            frame.body.append(empty);
+            return [];
+          }
+          const grid = doc.createElement('div');
+          grid.className = 'cfs-project-grid';
+          const cards = listing.items.map((item) => {
+            const card = doc.createElement('button');
+            card.type = 'button';
+            card.className = 'cfs-project';
+            card.dataset.cfsProject = item.name;
+            card.title = item.name;
+            const picture = doc.createElement('span');
+            picture.className = 'cfs-project-picture';
+            const name = doc.createElement('span');
+            name.className = 'cfs-project-name';
+            name.textContent = item.name.replace(/\.cfs$/i, '');
+            const when = doc.createElement('span');
+            when.className = 'cfs-project-when';
+            when.textContent = new Date(item.modified).toLocaleString(zh ? 'zh-CN' : 'en', { dateStyle: 'medium', timeStyle: 'short' });
+            card.append(picture, name, when);
+            card.addEventListener('click', () => onPick(item, card));
+            return { item, card, picture };
+          });
+          grid.append(...cards.map((entry) => entry.card));
+          frame.body.append(grid);
+          if (listing.hidden) {
+            const more = doc.createElement('p');
+            more.className = 'cfs-projects-empty';
+            more.textContent = word('{n} older projects are not shown.', '还有 {n} 个更早的项目没显示。').replace('{n}', listing.hidden);
+            frame.body.append(more);
+          }
+          // One after another, and only while this dialog is still the one on screen.
+          (async () => {
+            for (const { item, picture } of cards) {
+              if (!frame.modal.isConnected || !picture.isConnected) return;
+              try {
+                const reply = await projects({ action: 'thumbnail', name: item.name });
+                if (reply.thumbnail) {
+                  const image = doc.createElement('img');
+                  image.alt = '';
+                  image.src = reply.thumbnail;
+                  picture.replaceChildren(image);
+                } else picture.textContent = word('older file, no preview', '旧格式，无预览');
+              } catch (error) {
+                picture.textContent = word('cannot be read', '读不出来');
+                picture.title = reasonOf(error);
+              }
+            }
+          })();
+          return listing.items;
+        };
+
+        const saveProject = () => {
+          const project = api.project();
+          if (!project) {
+            panelNotice(bodyEl, word('Finish the current stroke before saving.', '请先结束当前笔触，再保存。'));
             return;
           }
-          await openProjectFile(await handles[0].getFile());
+          // Taken now, with the project: the painting may move on while the dialog is open.
+          if (api.flush) api.flush();
+          const preview = api.snapshot('image/png');
+          const packed = async () => {
+            if (!preview) throw new Error(word('the canvas could not be read', '读不到画布'));
+            return api.projectFile.pack(project, await thumbnailOf(preview));
+          };
+          const frame = projectFrame(word('Save project', '保存项目'));
+          const field = doc.createElement('div');
+          field.className = 'mpx-field mpx-field-col';
+          const label = doc.createElement('label');
+          label.textContent = word('Name', '名称');
+          const input = doc.createElement('input');
+          input.type = 'text';
+          input.className = 'cfs-project-name-input';
+          input.dataset.cfsProjectName = '';
+          input.maxLength = 120;
+          input.value = 'chubby-fish-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19).replace('T', ' ');
+          label.htmlFor = input.id = 'cfs-project-name';
+          field.append(label, input);
+          const listHost = doc.createElement('div');
+          const refresh = async () => {
+            const view = { ...frame, body: listHost };
+            // Picking an existing project means "save over this one": take its name.
+            await showProjects(view, (item) => { input.value = item.name.replace(/\.cfs$/i, ''); overwrite = false; saveBtn.textContent = saveWord; input.focus(); });
+          };
+          frame.body.append(field, listHost);
+          const saveWord = word('Save', '保存');
+          let overwrite = false;
+          let busy = false;
+          footButton(frame, word('Save elsewhere…', '存到别处…'), 'elsewhere', async () => {
+            const done = await saveThroughDialog(bodyEl, {
+              ...ELSEWHERE,
+              name: input.value.trim() + api.projectFile.suffix,
+              blob: async () => new Blob([await packed()], { type: 'application/x-chubby-fish-project' }),
+            });
+            if (done) frame.dismiss();
+          });
+          footButton(frame, word('Cancel', '取消'), 'cancel', frame.dismiss);
+          const saveBtn = footButton(frame, saveWord, 'save', async () => {
+            if (busy) return;
+            busy = true;
+            saveBtn.disabled = true;
+            frame.status.textContent = word('Saving…', '保存中…');
+            try {
+              const data = await blobToBase64(new Blob([await packed()]));
+              const reply = await projects({ action: 'save', name: input.value, data, overwrite });
+              if (reply.reason === 'exists') {
+                // Said, and asked for again: a second press on the same name replaces it.
+                overwrite = true;
+                saveBtn.textContent = word('Replace', '覆盖');
+                frame.status.textContent = word('{name} already exists. Press Replace to save over it, or change the name.', '已经有 {name} 了。点“覆盖”替换它，或者换个名字。').replace('{name}', reply.name);
+              } else {
+                frame.dismiss();
+                panelNotice(bodyEl, word('Saved: ', '已保存：') + reply.name);
+              }
+            } catch (error) {
+              console.error('[mpx] project save failed', error);
+              frame.status.textContent = word('Could not save the project: ', '项目没存成：') + reasonOf(error);
+            } finally {
+              busy = false;
+              saveBtn.disabled = false;
+            }
+          }, true);
+          input.addEventListener('input', () => { overwrite = false; saveBtn.textContent = saveWord; frame.status.textContent = ''; });
+          input.addEventListener('keydown', (event) => { if (event.key === 'Enter') saveBtn.click(); });
+          frame.onFolder = refresh;
+          refresh();
+          input.focus();
+          input.select();
         };
+
+        const picker = doc.createElement('input');
+        picker.type = 'file';
+        picker.accept = '.cfs';
+        picker.hidden = true;
+        // Resolved by whichever dialog asked for a file from elsewhere.
+        let pickedElsewhere = () => {};
         picker.addEventListener('change', async () => {
           const file = picker.files[0];
           // Cleared so that picking the same file twice still fires a change.
           picker.value = '';
-          if (file) await openProjectFile(file);
+          if (file) pickedElsewhere(new Uint8Array(await file.arrayBuffer()));
         });
+        /** A project file from outside the folder, through the system's dialog. */
+        const browseElsewhere = async (onBytes) => {
+          if (!hasFileDialogs()) {
+            sayNoFileDialogs(bodyEl);
+            pickedElsewhere = onBytes;
+            picker.click();
+            return;
+          }
+          let handles;
+          try {
+            handles = await window.showOpenFilePicker(ELSEWHERE);
+          } catch (error) {
+            if (error?.name === 'AbortError') return;
+            console.error('[mpx] project open dialog failed', error);
+            panelNotice(bodyEl, word('Could not open the file dialog: ', '打不开文件对话框：') + reasonOf(error));
+            return;
+          }
+          onBytes(new Uint8Array(await (await handles[0].getFile()).arrayBuffer()));
+        };
+
+        const openProject = () => {
+          const frame = projectFrame(word('Open project', '打开项目'));
+          let busy = false;
+          const load = async (bytes) => { if (await openProjectBytes(bytes)) frame.dismiss(); };
+          const refresh = () => showProjects(frame, async (item, card) => {
+            if (busy) return;
+            busy = true;
+            card.setAttribute('aria-busy', 'true');
+            frame.status.textContent = word('Opening…', '打开中…');
+            try {
+              const reply = await projects({ action: 'read', name: item.name });
+              await load(api.projectFile.bytesOfDataUrl('data:;base64,' + reply.data));
+              frame.status.textContent = '';
+            } catch (error) {
+              console.error('[mpx] project read failed', error);
+              frame.status.textContent = word('Could not open the project: ', '打不开这个项目：') + reasonOf(error);
+            } finally {
+              busy = false;
+              card.removeAttribute('aria-busy');
+            }
+          });
+          footButton(frame, word('Browse elsewhere…', '浏览别处…'), 'elsewhere', () => browseElsewhere(load));
+          footButton(frame, word('Cancel', '取消'), 'cancel', frame.dismiss);
+          frame.onFolder = refresh;
+          refresh();
+        };
+
+        const files = doc.createElement('div');
+        files.className = 'cfs-layer-actions';
         files.append(
           button(word('New canvas', '新画布'), word('Start over on one blank layer; undo brings the layers back', '从只有一个空白图层的画布重新开始；撤销可以找回原来的图层'),
             'fresh', confirmFresh, false, ICONS.fresh),
-          button(word('Save project', '保存项目'), word('Save as an editable .cfs file, layers kept', '保存为可编辑的 .cfs 格式（保留图层）'),
+          button(word('Save project', '保存项目'), word('Save as an editable .cfs project, layers kept', '保存为可编辑的 .cfs 项目（保留图层）'),
             'export', saveProject, false, ICONS.save),
-          button(word('Open project', '打开项目'), word('Open an editable .cfs file', '打开可编辑的 .cfs 文件'),
+          button(word('Open project', '打开项目'), word('Open a saved .cfs project', '打开保存过的 .cfs 项目'),
             'import', openProject, false, ICONS.open),
           picker,
         );

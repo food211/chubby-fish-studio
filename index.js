@@ -22,6 +22,7 @@ const RENDER_PATH = '/mpx/canvas/render'
 const RECORD_PATH = '/mpx/canvas/record'
 const SAVE_PATH = '/mpx/canvas/save'
 const OPEN_PATH = '/mpx/canvas/open'
+const PROJECTS_PATH = '/mpx/canvas/projects'
 const SETTINGS_PATH = '/mpx/canvas/settings'
 const LAST_PATH = '/mpx/canvas/last'
 const LAYER_PATH = '/mpx/canvas/layer'
@@ -75,9 +76,10 @@ import { clipPath, clipPolygon } from './canvas-clip.js'
 import { LAYER_LIMIT, createLayerStore, isLayerHash, manifestProblem, namesIn, pictureType } from './layer-store.js'
 import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { PROJECT_FILE_SUFFIX, pngDataUrl, projectThumbnail, thumbnailInHead } from './project-file.js'
 
 // Retention for the on-disk snapshots. One file per session, overwritten in place, so
 // a painting never grows; only the number of sessions can grow, and that is capped.
@@ -166,6 +168,10 @@ const PICTURE_DIR = join(STATE_DIR, 'pictures')
 const NOTES_DIR = join(HARNESS_HOME, 'canvas-notes')
 /** Recorded drawing clips land here, one webm per recording. */
 const RECORD_DIR = join(HARNESS_HOME, 'canvas-recordings')
+/** Where saved projects go until the user picks a folder of their own. */
+const PROJECT_DIR = join(HARNESS_HOME, 'canvas-projects')
+/** The most projects one folder listing names; the newest are the ones kept. */
+const PROJECT_LIST_LIMIT = 200
 /** Panel preferences survive a restart here: the web origin (and its localStorage) does not. */
 const SETTINGS_FILE = join(HARNESS_HOME, 'canvas-settings.json')
 /** Earlier builds wrote inside the profile; read from there once so nothing is lost. */
@@ -469,6 +475,16 @@ async function exportRecording(file, formats) {
  * @returns {Promise<string>} an existing absolute folder.
  */
 async function prepareRecordingDir(wanted) {
+  return prepareFolder(wanted, RECORD_DIR)
+}
+
+/**
+ * The folder to write into or read from: the one asked for, or the default when none is.
+ * @param {unknown} wanted - an absolute folder path, or nothing for the default.
+ * @param {string} fallback - the default folder.
+ * @returns {Promise<string>} the folder, existing.
+ */
+async function prepareFolder(wanted, fallback) {
   const path = typeof wanted === 'string' ? wanted.trim() : ''
   if (path && isAbsolute(path)) {
     // The folder the user picked is where they will look. If it cannot be used, say so:
@@ -480,8 +496,112 @@ async function prepareRecordingDir(wanted) {
     }
     return path
   }
-  await mkdir(RECORD_DIR, { recursive: true })
-  return RECORD_DIR
+  // A path that is not absolute would land wherever this process happens to be running.
+  if (path) throw new Error(`the folder ${path} is not a full path`)
+  await mkdir(fallback, { recursive: true })
+  return fallback
+}
+
+/**
+ * A project's file name, made safe to put in a folder.
+ *
+ * The name comes from a text box. It must stay a name: a slash, a drive letter or ".."
+ * would write somewhere other than the folder the user is looking at.
+ * @param {unknown} wanted - what was typed, with or without the ending.
+ * @returns {string} the file name, ending in .cfs.
+ */
+function projectFileName(wanted) {
+  let name = typeof wanted === 'string' ? wanted.trim() : ''
+  if (name.toLowerCase().endsWith(PROJECT_FILE_SUFFIX)) name = name.slice(0, -PROJECT_FILE_SUFFIX.length).trim()
+  if (!name) throw new Error('the project needs a name')
+  if (name.length > 120) throw new Error('that name is too long')
+  // eslint-disable-next-line no-control-regex
+  if (/[<>:"/\\|?*\u0000-\u001f]/.test(name) || name.startsWith('.') || name.endsWith('.')) {
+    throw new Error('a name cannot hold < > : " / \\ | ? * or start or end with a dot')
+  }
+  if (/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(name)) throw new Error('that name is reserved by the system')
+  return name + PROJECT_FILE_SUFFIX
+}
+
+/**
+ * The thumbnail of one project file, reading only as much of the file as holds it.
+ * @param {string} file - the project file.
+ * @returns {Promise<string | null>} a PNG data: address, or null for a file of the older
+ *   format, which has none.
+ */
+async function projectThumbnailOf(file) {
+  const handle = await open(file, 'r')
+  try {
+    let wanted = 256 * 1024
+    for (let round = 0; round < 3; round += 1) {
+      const head = Buffer.alloc(wanted)
+      const { bytesRead } = await handle.read(head, 0, wanted, 0)
+      const found = thumbnailInHead(new Uint8Array(head.buffer, head.byteOffset, bytesRead))
+      if (found === null) return null
+      if (found.png) return pngDataUrl(found.png)
+      // Asking for more than the file has means the file stops short.
+      if (bytesRead < wanted || found.need > 16 * 1024 * 1024) break
+      wanted = found.need
+    }
+    throw new Error('the file is cut short')
+  } finally {
+    await handle.close()
+  }
+}
+
+/**
+ * The projects in a folder, newest first.
+ * @param {unknown} wantedDir - the panel's project folder.
+ * @returns {Promise<{ dir: string, items: { name: string, modified: number, size: number }[], hidden: number }>}
+ *   `hidden` counts older projects left out of a very long listing.
+ */
+async function listProjects(wantedDir) {
+  const dir = await prepareFolder(wantedDir, PROJECT_DIR)
+  const found = []
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.toLowerCase().endsWith(PROJECT_FILE_SUFFIX)) continue
+    const info = await stat(join(dir, entry.name))
+    found.push({ name: entry.name, modified: info.mtimeMs, size: info.size })
+  }
+  found.sort((a, b) => b.modified - a.modified)
+  return { dir, items: found.slice(0, PROJECT_LIST_LIMIT), hidden: Math.max(0, found.length - PROJECT_LIST_LIMIT) }
+}
+
+/**
+ * Write a project file into the project folder.
+ * @param {unknown} wantedDir - the panel's project folder.
+ * @param {unknown} wantedName - the name typed for it.
+ * @param {Buffer} bytes - the packed project.
+ * @param {boolean} overwrite - whether a file of that name may be replaced.
+ * @returns {Promise<{ dir: string, name: string, exists: boolean }>} `exists` is true when
+ *   nothing was written because the name is taken.
+ */
+async function saveProject(wantedDir, wantedName, bytes, overwrite) {
+  // Refuse anything that would not open again, before it replaces a file that does.
+  await projectThumbnail(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length))
+  const name = projectFileName(wantedName)
+  const dir = await prepareFolder(wantedDir, PROJECT_DIR)
+  const file = join(dir, name)
+  if (!overwrite) {
+    const taken = await stat(file).then(() => true, (error) => { if (error?.code === 'ENOENT') return false; throw error })
+    if (taken) return { dir, name, exists: true }
+  }
+  // Written beside it and moved over: a save that dies halfway leaves the old file whole.
+  const partial = file + '.part'
+  await writeFile(partial, bytes)
+  await rename(partial, file)
+  return { dir, name, exists: false }
+}
+
+/**
+ * Read one project file from the project folder.
+ * @param {unknown} wantedDir - the panel's project folder.
+ * @param {unknown} wantedName - the file's name, as listed.
+ * @returns {Promise<Buffer>} the file.
+ */
+async function readProject(wantedDir, wantedName) {
+  const dir = await prepareFolder(wantedDir, PROJECT_DIR)
+  return readFile(join(dir, projectFileName(wantedName)))
 }
 
 /**
@@ -1220,6 +1340,45 @@ export function apply(ctx) {
       }
     },
   }), 'mixbox-palette: canvas clip save route')
+
+  /**
+   * The project folder: list it, read a thumbnail, save into it, open from it.
+   *
+   * The system's file dialog cannot draw a thumbnail for a format it does not know, so
+   * the panel shows the folder itself, and only the host can read a folder.
+   */
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: PROJECTS_PATH,
+    handler: async (req, res) => {
+      if (req.method !== 'POST') { json(res, 405, { ok: false, reason: 'method' }); return }
+      let payload
+      try {
+        payload = JSON.parse((await readBody(req, RECORD_BODY_BYTES)).toString('utf8'))
+      } catch {
+        json(res, 400, { ok: false, reason: 'bad-json' })
+        return
+      }
+      try {
+        if (payload?.action === 'list') {
+          json(res, 200, { ok: true, ...(await listProjects(payload.dir)) })
+        } else if (payload?.action === 'thumbnail') {
+          const dir = await prepareFolder(payload.dir, PROJECT_DIR)
+          json(res, 200, { ok: true, thumbnail: await projectThumbnailOf(join(dir, projectFileName(payload.name))) })
+        } else if (payload?.action === 'save') {
+          const bytes = typeof payload.data === 'string' ? Buffer.from(payload.data, 'base64') : Buffer.alloc(0)
+          const saved = await saveProject(payload.dir, payload.name, bytes, payload.overwrite === true)
+          json(res, saved.exists ? 409 : 200, { ok: !saved.exists, ...(saved.exists ? { reason: 'exists' } : {}), dir: saved.dir, name: saved.name })
+        } else if (payload?.action === 'read') {
+          json(res, 200, { ok: true, data: (await readProject(payload.dir, payload.name)).toString('base64') })
+        } else {
+          json(res, 400, { ok: false, reason: 'unknown action' })
+        }
+      } catch (error) {
+        json(res, 500, { ok: false, reason: String(error && error.message || error) })
+      }
+    },
+  }), 'mixbox-palette: canvas projects route')
 
   /**
    * Show the recording folder in the user's file manager.

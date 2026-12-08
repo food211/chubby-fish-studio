@@ -184,6 +184,18 @@ node scripts/check.mjs locale   # 只跑一组：package / locale / skill / draw
 
 这些脚本只读仓库、不碰运行中的应用；`draw` 那组用一条假的 SSE 面板和真实的 ack 路由，所以不需要打开画室。
 
+## 项目文件 `.cfs`
+
+格式定义和读写都在根目录的 `project-file.js`，面板和宿主共用同一份。
+
+- 文件是一个 ZIP 压缩包（和 .kra / .ora 一个路子），任何解压工具都能取出图层。里面依次是：`mimetype`（格式名，不压缩，放最前，凭文件头就能认出来）、`thumbnail.png`（最长边 320 的缩略图）、`project.json`（图层设置，压缩）、`layers/N.png`（各图层的图，原样存放——PNG 本身已压缩过）。
+- 旧版的 `.cfs` 是纯 JSON、图片内嵌；照样能打开，只是没有缩略图。
+- 系统的文件对话框画不出它不认识的格式的缩略图，所以保存和打开走面板自己的弹窗：项目放在一个记住的文件夹里（设置项 `projectDir`，默认是 harness home 下的 `canvas-projects`），弹窗里按缩略图列出。文件夹由宿主读写（`/mpx/canvas/projects`：list / thumbnail / save / read）；读缩略图只读文件开头一段，不会把整个项目读进来。
+- 文件夹之外的文件仍可通过“存到别处 / 浏览别处”走系统对话框。保存 PNG 也走系统对话框，和项目各记各的目录。
+- 同名文件不会被悄悄覆盖：先提示，再点一次才替换；写入先写到旁边再改名，中途失败不会弄坏原文件。
+
+`node scripts/check.mjs project-file` 检查格式本身；`node scripts/check-project-files.mjs`（需要 Playwright 和浏览器路径）在真实面板里把保存、覆盖、按缩略图打开、旧文件、坏文件走一遍。
+
 ## 笔迹数据（调试功能）
 
 给"以后拿作画过程训练模型"留的数据口子，默认关。打开方式：设置窗口里连点 5 下右上角的版本号，出现「调试：笔迹数据」，选「开」再应用。开着的时候这一栏一直显示，方便关掉。

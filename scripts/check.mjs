@@ -13,11 +13,12 @@ import { run as checkLocale } from './check-locale.mjs'
 import { run as checkSkill } from './check-skill.mjs'
 import { run as checkDraw } from './check-draw.mjs'
 import { run as checkLayerStore } from './check-layer-store.mjs'
+import { run as checkProjectFile } from './check-project-file.mjs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const groups = { package: checkPackage, locale: checkLocale, skill: checkSkill, draw: checkDraw, 'layer-store': checkLayerStore }
+const groups = { package: checkPackage, locale: checkLocale, skill: checkSkill, draw: checkDraw, 'layer-store': checkLayerStore, 'project-file': checkProjectFile }
 const wanted = process.argv.slice(2).filter((name) => !name.startsWith('-'))
 const selected = wanted.length ? wanted : Object.keys(groups)
 

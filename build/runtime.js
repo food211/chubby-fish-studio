@@ -843,7 +843,7 @@ __MPX_VENDOR__
     // ------------------------------------------- settings, look mode, and inbox
 
     const SETTINGS_KEY = 'mpx:settings:v1';
-    const DEFAULT_SETTINGS = { mode: 'manual', minStrokes: 3, minPixelChange: 6, cooldownSec: 45, recordDir: '', recordFormats: ['webm', 'mp4'], strokeLog: false };
+    const DEFAULT_SETTINGS = { mode: 'manual', minStrokes: 3, minPixelChange: 6, cooldownSec: 45, recordDir: '', projectDir: '', recordFormats: ['webm', 'mp4'], strokeLog: false };
     const RECORD_FORMATS = ['webm', 'mp4', 'gif'];
     const RECORD_FORMAT_LABELS = { webm: 'WebM', mp4: 'MP4', gif: 'GIF' };
     // Settings saved before formats became a multi-choice held one string.
@@ -863,6 +863,8 @@ __MPX_VENDOR__
       merged.minPixelChange = clampInt(merged.minPixelChange, 0, 100, DEFAULT_SETTINGS.minPixelChange);
       merged.cooldownSec = clampInt(merged.cooldownSec, 0, 600, DEFAULT_SETTINGS.cooldownSec);
       merged.recordDir = typeof merged.recordDir === 'string' ? merged.recordDir.trim() : '';
+      // Where projects are saved and opened from; changed in those dialogs, not in ⚙.
+      merged.projectDir = typeof merged.projectDir === 'string' ? merged.projectDir.trim() : '';
       const formats = Array.isArray(merged.recordFormats) ? merged.recordFormats : [];
       merged.recordFormats = RECORD_FORMATS.filter((format) => formats.includes(format));
       if (!merged.recordFormats.length) merged.recordFormats = DEFAULT_SETTINGS.recordFormats.slice();
@@ -1761,13 +1763,7 @@ __MPX_VENDOR__
           id: 'cfs-picture',
           name: 'CFS-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '.png',
           types: [{ description: t('PNG picture'), accept: { 'image/png': ['.png'] } }],
-          blob: () => {
-            // Decoded by hand: fetching a data: address is something a host may forbid.
-            const bytes = window.atob(dataURL.slice(dataURL.indexOf(',') + 1));
-            const buffer = new Uint8Array(bytes.length);
-            for (let index = 0; index < bytes.length; index += 1) buffer[index] = bytes.charCodeAt(index);
-            return new Blob([buffer], { type: 'image/png' });
-          },
+          blob: () => new Blob([api.projectFile.bytesOfDataUrl(dataURL)], { type: 'image/png' }),
         });
       });
       /** Dismiss it early: a toast sitting over the painting must not outstay its welcome. */
