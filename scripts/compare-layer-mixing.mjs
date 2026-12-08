@@ -43,6 +43,7 @@ if (process.env.COMPARE_NO_SMEAR) {
 }
 if (!source.includes(mountHook)) throw new Error('mount hook not found in ' + clientPath)
 const client = source.replace(mountHook, `
+    localeService = { getSnapshot: () => ({ active: 'en' }) };
     window.mountTestStudio = (id, project) => {
       mountCanvas(document.querySelector('main'), id, {}, project);
       return CACHE;

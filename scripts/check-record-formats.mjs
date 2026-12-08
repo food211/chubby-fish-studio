@@ -16,7 +16,7 @@ apply({ effect: fn => fn(), get() {}, inject: (_, fn) => fn(scope), on() {},
   logger: { info() {}, warn() {}, error: console.error, debug() {} } })
 const hook = '    // ------------------------------------------------------------------ views'
 const client = (await readFile(repo + '/client.js', 'utf8')).replace(hook,
-  `window.mountTestStudio=(id,p)=>{mountCanvas(document.querySelector('main'),id,{},p);return CACHE;};window.seedTestStudio=seedFromHost;`)
+  `localeService={getSnapshot:()=>({active:'en'})};window.mountTestStudio=(id,p)=>{mountCanvas(document.querySelector('main'),id,{},p);return CACHE;};window.seedTestStudio=seedFromHost;`)
 const server = createServer((req, res) => {
   const route = routes.get(req.url.split('?')[0]); if (route) return route(req, res)
   if (req.url === '/client.js') { res.setHeader('content-type', 'text/javascript'); return res.end(client) }
