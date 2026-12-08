@@ -237,6 +237,12 @@ export async function run() {
   const sized = await script("fillEllipse(100, 100, 30, 30, { size: 5 })")
   g.check(/unknown size/.test(sized.text), 'a fill refuses a size it would ignore', sized.text)
 
+  // A zoom takes its two corners as one string; the old pair of arrays is refused, not guessed.
+  const zoomTool = tools.get('canvas_zoom')
+  const zoomed = await zoomTool.execute({ area: '0.2,0.3 0.45,0.55' }, exec).catch((error) => ({ text: String(error) }))
+  const oldZoom = await zoomTool.execute({ from: [0.2, 0.3], to: [0.45, 0.55] }, exec)
+  g.check(!/takes area/.test(zoomed.text) && /takes area/.test(oldZoom.text) && zoomTool.parameters.required.join() === 'area',
+    'zoom reads one corner string and refuses anything else', zoomed.text.slice(0, 80))
   // The reply names the layer the paint landed on.
   await request('/mpx/canvas/push', 'POST', { sessionId: 'check', png: PIXEL, meta: { canvas: { width: 680, height: 572 },
     layers: { active: 3, items: [1, 2, 3].map((id) => ({ id, name: 'L' + id, visible: true, locked: false, opacity: 1, mix: 'push' })) } } })

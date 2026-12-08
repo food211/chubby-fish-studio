@@ -1656,21 +1656,17 @@ export function apply(ctx) {
 
     scope.tools.register({
       name: 'canvas_zoom',
-      description: 'Look closely at one part of the canvas: one crop, enlarged, so a detail costs tokens for the crop instead of the whole picture. Both points are fractions of the canvas (0 = left or top edge), so they can be read straight off a glance: from [0.2, 0.3] to [0.45, 0.55].',
+      description: 'Look closely at one part of the canvas: one crop, enlarged, so a detail costs tokens for the crop instead of the whole picture. Both points are fractions of the canvas (0 = left or top edge), so they can be read straight off a glance: area "0.2,0.3 0.45,0.55".',
       parameters: {
         type: 'object',
         additionalProperties: false,
-        required: ['from', 'to'],
+        required: ['area'],
         properties: {
-          from: {
-            type: 'array',
-            items: { type: 'number' },
-            description: 'One corner, as fractions of canvas width and height: [0.2, 0.3] is 20% across, 30% down.',
-          },
-          to: {
-            type: 'array',
-            items: { type: 'number' },
-            description: 'The opposite corner, same fractions; either may be the top-left one.',
+          // One string, like a stroke path: two bracketed arrays in a row are what models
+          // mis-close, and the host ends the whole turn on a tool call that is not JSON.
+          area: {
+            type: 'string',
+            description: 'Two opposite corners as one string, "x,y x,y", in fractions of canvas width and height: "0.2,0.3 0.45,0.55" runs from 20% across, 30% down to 45% across, 55% down. Either corner may come first.',
           },
           maxWidth: {
             type: 'number',
@@ -1702,11 +1698,12 @@ export function apply(ctx) {
           const number = Number(value)
           return Number.isFinite(number) ? Math.max(0, Math.min(1, number)) : 0
         }
-        const from = Array.isArray(args?.from) ? args.from : []
-        const to = Array.isArray(args?.to) ? args.to : []
-        if (from.length < 2 || to.length < 2) {
-          return { text: 'canvas_zoom takes two points, each [x, y] as fractions of the canvas from 0 to 1, for example from [0.2, 0.3] to [0.45, 0.55]. Nothing was rendered.' }
+        const corners = typeof args?.area === 'string' ? args.area.trim().split(/[\s,;]+/).map(Number) : []
+        if (corners.length !== 4 || !corners.every(Number.isFinite)) {
+          return { text: 'canvas_zoom takes area, two corners as one string of four fractions from 0 to 1, for example area "0.2,0.3 0.45,0.55". Nothing was rendered.' }
         }
+        const from = corners.slice(0, 2)
+        const to = corners.slice(2)
         const leftRatio = Math.min(fraction(from[0]), fraction(to[0]))
         const rightRatio = Math.max(fraction(from[0]), fraction(to[0]))
         const topRatio = Math.min(fraction(from[1]), fraction(to[1]))
