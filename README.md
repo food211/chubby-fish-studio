@@ -9,7 +9,7 @@
 
 **右侧栏里一张你和 AI 共用的画布**：真实的颜料混色、真实的湿画扩散。和你的AI在同一块画布上一起作画吧。
 
-MIT · v0.14.0 · [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 插件 · [English](README.en.md)
+MIT · v0.14.1 · [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 插件 · [English](README.en.md)
 
 > 用下来有问题、想许愿新功能，或者想看看别人画了什么：[在 Discussions 的插件帖里聊](https://github.com/deepseek-ai/deepseek-harness/discussions/13604)。
 

@@ -9,7 +9,7 @@
 
 **One canvas in the right sidebar, shared by you and the AI**: real pigment mixing, real wet-on-wet bleeding. Paint on the same canvas as your AI.
 
-MIT · v0.14.0 · a plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
+MIT · v0.14.1 · a plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
 
 > Questions, feature wishes, or just want to see what others painted: [the plugin thread in Discussions](https://github.com/deepseek-ai/deepseek-harness/discussions/13604).
 
