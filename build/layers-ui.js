@@ -557,11 +557,15 @@
           const refresh = async () => {
             const view = { ...frame, body: listHost };
             // Picking an existing project means "save over this one": take its name.
-            await showProjects(view, (item) => { input.value = item.name.replace(/\.cfs$/i, ''); overwrite = false; saveBtn.textContent = saveWord; input.focus(); });
+            await showProjects(view, (item) => { input.value = item.name.replace(/\.cfs$/i, ''); confirmed = null; saveBtn.textContent = saveWord; input.focus(); });
+            if (confirmed !== target()) saveBtn.textContent = saveWord;
           };
           frame.body.append(field, listHost);
           const saveWord = word('Save', '保存');
-          let overwrite = false;
+          // The file the user was told is taken, as folder and name: only a second press on
+          // that same file replaces it, not on another name or in another folder.
+          let confirmed = null;
+          const target = () => frame.folder.textContent + '\n' + input.value.trim();
           let busy = false;
           footButton(frame, word('Save elsewhere…', '存到别处…'), 'elsewhere', async () => {
             const done = await saveThroughDialog(bodyEl, {
@@ -579,10 +583,13 @@
             frame.status.textContent = word('Saving…', '保存中…');
             try {
               const data = await blobToBase64(new Blob([await packed()]));
-              const reply = await projects({ action: 'save', name: input.value, data, overwrite });
+              const asked = target();
+              const reply = await projects({ action: 'save', name: input.value, data, overwrite: confirmed === asked });
               if (reply.reason === 'exists') {
                 // Said, and asked for again: a second press on the same name replaces it.
-                overwrite = true;
+                confirmed = asked;
+                // Typed on while the answer was coming: that answer is about another name.
+                if (target() !== asked) return;
                 saveBtn.textContent = word('Replace', '覆盖');
                 frame.status.textContent = word('{name} already exists. Press Replace to save over it, or change the name.', '已经有 {name} 了。点“覆盖”替换它，或者换个名字。').replace('{name}', reply.name);
               } else {
@@ -597,7 +604,7 @@
               saveBtn.disabled = false;
             }
           }, true);
-          input.addEventListener('input', () => { overwrite = false; saveBtn.textContent = saveWord; frame.status.textContent = ''; });
+          input.addEventListener('input', () => { confirmed = null; saveBtn.textContent = saveWord; frame.status.textContent = ''; });
           input.addEventListener('keydown', (event) => { if (event.key === 'Enter') saveBtn.click(); });
           frame.onFolder = refresh;
           refresh();

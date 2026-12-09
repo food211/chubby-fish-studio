@@ -208,6 +208,11 @@ export async function run() {
   g.check(/unknown colour/.test(option.text), 'an unknown option is named', option.text)
   const endless = await script('while (true) {}')
   g.check(/stopped after/.test(endless.text), 'a loop that never ends is stopped', endless.text)
+  // Awaiting in a loop returns at once and then never lets go of the promise queue.
+  const waiting = await script('(async () => { for (;;) await 0 })()')
+  g.check(/stopped after/.test(waiting.text), 'a loop that awaits for ever is stopped too', waiting.text)
+  const late = await run('Promise.resolve().then(() => stroke([[1, 1], [2, 2]]))')
+  g.check(late.ops.length === 1, 'a stroke made in a promise is part of the script', String(late.ops.length))
   const tooMany = await script('for (let i = 0; i < 61; i++) stroke([[1, 1], [2, 2]])')
   g.check(/more than 60 strokes/.test(tooMany.text), 'the stroke limit is enforced', tooMany.text)
   const idle = await script('const unused = canvas.width')

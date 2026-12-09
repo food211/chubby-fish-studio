@@ -359,11 +359,18 @@ function __mpxNextFrame() {
 
 // The undo step the agent's last stroke made, for the next part of the same shape.
 let __mpxLastAgentStep = null;
+// The undo step a part of an agent's paint call may join. The call's first part starts a
+// new step, so it forgets the one before: otherwise a first part that changes nothing
+// (an erase over bare paper) would let the rest join the previous call's step.
+function __mpxAgentFold(joinsPrevious) {
+    if (!joinsPrevious) __mpxLastAgentStep = null;
+    return __mpxLastAgentStep;
+}
 
 async function __mpxStroke(points, options) {
     const livePainter = __mpxPainter();
     if (!livePainter) return { ok: false, reason: 'canvas-not-ready' };
-    if (isDrawing || __mpxAgentPainting || !__mpxCanPaint()) return { ok: false, reason: 'layer-unavailable' };
+    if (__mpxHandBusy() || __mpxAgentPainting || !__mpxCanPaint()) return { ok: false, reason: 'layer-unavailable' };
     // Tell the recorder the picture is about to change: a stroke is synchronous, so the
     // scheduler never shows it as work in progress.
     try { __mpxRecorder.poke(); } catch (_error) {}
@@ -455,7 +462,7 @@ async function __mpxStroke(points, options) {
     let releaseClip;
     // A part of the shape the previous agent stroke began (an outline, a mirror copy)
     // joins that stroke's undo step, as long as that step is still the newest.
-    const foldInto = opts.joinsPrevious === true ? __mpxLastAgentStep : null;
+    const foldInto = __mpxAgentFold(opts.joinsPrevious === true);
     __mpxAgentPainting = true;
     try {
         if (opts.clip) releaseClip = __mpxClipFill(livePainter.gl, opts.clip);
@@ -581,7 +588,7 @@ function __mpxSample(points) {
 
 function __mpxClearCanvas() {
     const livePainter = __mpxPainter();
-    if (!livePainter || isDrawing || __mpxAgentPainting || !__mpxCanPaint()) return false;
+    if (!livePainter || __mpxHandBusy() || __mpxAgentPainting || !__mpxCanPaint()) return false;
     const state = __mpxLayerState(livePainter);
     __mpxRefreshLayerHistoryTip(livePainter);
     state.layers.find(layer => layer.id === state.active).pixels = null;
@@ -626,7 +633,7 @@ async function __mpxResizeTo(width) {
     }
     const livePainter = __mpxPainter();
     if (!livePainter) return { ok: false, reason: 'canvas-not-ready' };
-    if (isDrawing || __mpxAgentPainting || __mpxRestoringLayers) return { ok: false, reason: 'canvas-busy' };
+    if (__mpxHandBusy() || __mpxAgentPainting || __mpxRestoringLayers) return { ok: false, reason: 'canvas-busy' };
     __mpxResizeBusy = true;
     try {
         await _commitResize(target);
@@ -1004,7 +1011,7 @@ vendor = replaceOnce(vendor, '        restoreSavedCanvas(painter);\n',
 vendor = replaceOnce(vendor, '    mixCanvas.addEventListener(\'pointerdown\', (e) => {',
   '    mixCanvas.addEventListener(\'pointerdown\', (e) => {\n        if (__mpxAgentPainting || (!isEyedropperMode && !__mpxCanPaint())) return;', 'guard active layer for pointer painting')
 vendor = replaceOnce(vendor, '  } else if (type === "importPixelsResult") {',
-  '  } else if (type === "importPixelsResult") {\n    if (!__mpxCanPaint() || isDrawing || __mpxAgentPainting) return;', 'guard active layer for imported pixels')
+  '  } else if (type === "importPixelsResult") {\n    if (!__mpxCanPaint() || __mpxHandBusy() || __mpxAgentPainting) return;', 'guard active layer for imported pixels')
 vendor = replaceOnce(vendor, `        if (painter) {
             painter.clear(CANVAS_BG);
         }

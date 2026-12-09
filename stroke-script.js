@@ -420,7 +420,10 @@ export function runStrokeScript(code, env) {
     stroke,
     print,
     ...helpers,
-  })
+  // Its promise jobs run before runInContext returns, inside the time limit: left on the
+  // host's own queue, a script that awaits in a loop would never let the host run again,
+  // and one that painted after returning would change steps already handed over.
+  }, { microtaskMode: 'afterEvaluate' })
   try {
     new Script(code, { filename: SCRIPT_NAME }).runInContext(context, { timeout: SCRIPT_TIME_LIMIT_MS })
   } catch (error) {

@@ -12,7 +12,7 @@
 // in canvas pixels; a line with no size is as wide as the brush.
 function __mpxEditBegin() {
     const paint = __mpxPainter();
-    if (!paint || isDrawing || __mpxAgentPainting || !__mpxCanPaint()) return null;
+    if (!paint || __mpxHandBusy() || __mpxAgentPainting || !__mpxCanPaint()) return null;
     const state = __mpxLayerState(paint);
     __mpxRefreshLayerHistoryTip(paint);
     const layer = state.layers.find(item => item.id === state.active);
@@ -122,6 +122,7 @@ function __mpxEditEnd(work, joinsPrevious) {
 
 // The agent's erase: one shape, one undo step or part of its previous one.
 function __mpxErase(shape, options) {
+    __mpxAgentFold(Boolean(options && options.joinsPrevious === true));
     const work = __mpxEditBegin();
     if (!work) return { ok: false, reason: 'layer-unavailable' };
     __mpxEditApply(work, shape);
@@ -209,6 +210,7 @@ function __mpxKmRamp(paint, colors) {
 function __mpxGradient(outline, gradient, options) {
     const colors = gradient && Array.isArray(gradient.colors) ? gradient.colors : [];
     if (colors.length < 2 || !colors.every(color => /^#[0-9a-f]{6}$/i.test(color))) throw new Error('A gradient needs two or more #RRGGBB colours');
+    __mpxAgentFold(Boolean(options && options.joinsPrevious === true));
     const work = __mpxEditBegin();
     if (!work) return { ok: false, reason: 'layer-unavailable' };
     const ramp = __mpxKmRamp(work.paint, colors);
@@ -238,6 +240,10 @@ function __mpxGradient(outline, gradient, options) {
 // rubs out along the pointer at the current brush size, as one undo step per drag.
 let __mpxEraserOn = false;
 let __mpxEraserDrag = null;
+// The user's hand is on the canvas: a brush stroke, or an eraser drag, which works on a
+// copy of the layer until it lifts. Nothing else may change the layers meanwhile, or the
+// drag would write its copy over that change.
+function __mpxHandBusy() { return isDrawing || __mpxEraserDrag !== null; }
 const __mpxEraserButton = (() => {
     const smudge = document.getElementById('smudgeBtn');
     if (!smudge) throw new Error('Eraser: the tool row is missing');

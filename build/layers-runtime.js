@@ -244,7 +244,7 @@ function __mpxLoadActiveLayer(paint) {
 // it, and then locked layers go as well.
 function __mpxLayerEditProblem(action, id, value) {
     const paint = __mpxPainter();
-    if (!paint || isDrawing || __mpxAgentPainting || __mpxResizeBusy || __mpxRestoringLayers) return 'busy';
+    if (!paint || __mpxHandBusy() || __mpxAgentPainting || __mpxResizeBusy || __mpxRestoringLayers) return 'busy';
     if (!__mpxLayerActions.includes(action)) return 'unknown-action';
     const state = __mpxLayerState(paint);
     const index = state.layers.findIndex(layer => layer.id === id);
@@ -341,7 +341,7 @@ Object.assign(KMWebGLPainter.prototype, {
     async restoreHistoryFrame(step) {
         const state = this._mpxLayers;
         const frame = state?.frames[step];
-        if (!frame || isDrawing || __mpxAgentPainting || __mpxResizeBusy || __mpxRestoringLayers) return false;
+        if (!frame || __mpxHandBusy() || __mpxAgentPainting || __mpxResizeBusy || __mpxRestoringLayers) return false;
         if (step < state.step) __mpxRefreshLayerHistoryTip(this);
         // A layer the step did not change keeps its current buffer (and GPU texture).
         state.layers = frame.layers.map(({ tiles, ...settings }) => {
@@ -944,7 +944,7 @@ async function __mpxRestoreLayers(paint, hostProject) {
 }
 
 async function __mpxImportProject(project) {
-    if (!__mpxPainter() || __mpxRestoringLayers || __mpxResizeBusy || isDrawing || __mpxAgentPainting) return false;
+    if (!__mpxPainter() || __mpxRestoringLayers || __mpxResizeBusy || __mpxHandBusy() || __mpxAgentPainting) return false;
     // Decode before editing any layer or asking the painter to change size.
     __mpxRestoringLayers = true;
     try {

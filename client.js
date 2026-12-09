@@ -11041,7 +11041,7 @@ window.addEventListener("message", (e) => {
       track('send_to_ps_result', { success: false, error: errorKey });
     }
   } else if (type === "importPixelsResult") {
-    if (!__mpxCanPaint() || isDrawing || __mpxAgentPainting) return;
+    if (!__mpxCanPaint() || __mpxHandBusy() || __mpxAgentPainting) return;
     if (!e.data.success) {
       const errorKey = e.data.error || 'importFailed';
       exitRectSelectMode();
@@ -11551,7 +11551,7 @@ function __mpxLoadActiveLayer(paint) {
 // it, and then locked layers go as well.
 function __mpxLayerEditProblem(action, id, value) {
     const paint = __mpxPainter();
-    if (!paint || isDrawing || __mpxAgentPainting || __mpxResizeBusy || __mpxRestoringLayers) return 'busy';
+    if (!paint || __mpxHandBusy() || __mpxAgentPainting || __mpxResizeBusy || __mpxRestoringLayers) return 'busy';
     if (!__mpxLayerActions.includes(action)) return 'unknown-action';
     const state = __mpxLayerState(paint);
     const index = state.layers.findIndex(layer => layer.id === id);
@@ -11648,7 +11648,7 @@ Object.assign(KMWebGLPainter.prototype, {
     async restoreHistoryFrame(step) {
         const state = this._mpxLayers;
         const frame = state?.frames[step];
-        if (!frame || isDrawing || __mpxAgentPainting || __mpxResizeBusy || __mpxRestoringLayers) return false;
+        if (!frame || __mpxHandBusy() || __mpxAgentPainting || __mpxResizeBusy || __mpxRestoringLayers) return false;
         if (step < state.step) __mpxRefreshLayerHistoryTip(this);
         // A layer the step did not change keeps its current buffer (and GPU texture).
         state.layers = frame.layers.map(({ tiles, ...settings }) => {
@@ -12251,7 +12251,7 @@ async function __mpxRestoreLayers(paint, hostProject) {
 }
 
 async function __mpxImportProject(project) {
-    if (!__mpxPainter() || __mpxRestoringLayers || __mpxResizeBusy || isDrawing || __mpxAgentPainting) return false;
+    if (!__mpxPainter() || __mpxRestoringLayers || __mpxResizeBusy || __mpxHandBusy() || __mpxAgentPainting) return false;
     // Decode before editing any layer or asking the painter to change size.
     __mpxRestoringLayers = true;
     try {
@@ -12290,7 +12290,7 @@ async function __mpxImportProject(project) {
 // in canvas pixels; a line with no size is as wide as the brush.
 function __mpxEditBegin() {
     const paint = __mpxPainter();
-    if (!paint || isDrawing || __mpxAgentPainting || !__mpxCanPaint()) return null;
+    if (!paint || __mpxHandBusy() || __mpxAgentPainting || !__mpxCanPaint()) return null;
     const state = __mpxLayerState(paint);
     __mpxRefreshLayerHistoryTip(paint);
     const layer = state.layers.find(item => item.id === state.active);
@@ -12400,6 +12400,7 @@ function __mpxEditEnd(work, joinsPrevious) {
 
 // The agent's erase: one shape, one undo step or part of its previous one.
 function __mpxErase(shape, options) {
+    __mpxAgentFold(Boolean(options && options.joinsPrevious === true));
     const work = __mpxEditBegin();
     if (!work) return { ok: false, reason: 'layer-unavailable' };
     __mpxEditApply(work, shape);
@@ -12487,6 +12488,7 @@ function __mpxKmRamp(paint, colors) {
 function __mpxGradient(outline, gradient, options) {
     const colors = gradient && Array.isArray(gradient.colors) ? gradient.colors : [];
     if (colors.length < 2 || !colors.every(color => /^#[0-9a-f]{6}$/i.test(color))) throw new Error('A gradient needs two or more #RRGGBB colours');
+    __mpxAgentFold(Boolean(options && options.joinsPrevious === true));
     const work = __mpxEditBegin();
     if (!work) return { ok: false, reason: 'layer-unavailable' };
     const ramp = __mpxKmRamp(work.paint, colors);
@@ -12516,6 +12518,10 @@ function __mpxGradient(outline, gradient, options) {
 // rubs out along the pointer at the current brush size, as one undo step per drag.
 let __mpxEraserOn = false;
 let __mpxEraserDrag = null;
+// The user's hand is on the canvas: a brush stroke, or an eraser drag, which works on a
+// copy of the layer until it lifts. Nothing else may change the layers meanwhile, or the
+// drag would write its copy over that change.
+function __mpxHandBusy() { return isDrawing || __mpxEraserDrag !== null; }
 const __mpxEraserButton = (() => {
     const smudge = document.getElementById('smudgeBtn');
     if (!smudge) throw new Error('Eraser: the tool row is missing');
@@ -13596,11 +13602,18 @@ function __mpxNextFrame() {
 
 // The undo step the agent's last stroke made, for the next part of the same shape.
 let __mpxLastAgentStep = null;
+// The undo step a part of an agent's paint call may join. The call's first part starts a
+// new step, so it forgets the one before: otherwise a first part that changes nothing
+// (an erase over bare paper) would let the rest join the previous call's step.
+function __mpxAgentFold(joinsPrevious) {
+    if (!joinsPrevious) __mpxLastAgentStep = null;
+    return __mpxLastAgentStep;
+}
 
 async function __mpxStroke(points, options) {
     const livePainter = __mpxPainter();
     if (!livePainter) return { ok: false, reason: 'canvas-not-ready' };
-    if (isDrawing || __mpxAgentPainting || !__mpxCanPaint()) return { ok: false, reason: 'layer-unavailable' };
+    if (__mpxHandBusy() || __mpxAgentPainting || !__mpxCanPaint()) return { ok: false, reason: 'layer-unavailable' };
     // Tell the recorder the picture is about to change: a stroke is synchronous, so the
     // scheduler never shows it as work in progress.
     try { __mpxRecorder.poke(); } catch (_error) {}
@@ -13692,7 +13705,7 @@ async function __mpxStroke(points, options) {
     let releaseClip;
     // A part of the shape the previous agent stroke began (an outline, a mirror copy)
     // joins that stroke's undo step, as long as that step is still the newest.
-    const foldInto = opts.joinsPrevious === true ? __mpxLastAgentStep : null;
+    const foldInto = __mpxAgentFold(opts.joinsPrevious === true);
     __mpxAgentPainting = true;
     try {
         if (opts.clip) releaseClip = __mpxClipFill(livePainter.gl, opts.clip);
@@ -13818,7 +13831,7 @@ function __mpxSample(points) {
 
 function __mpxClearCanvas() {
     const livePainter = __mpxPainter();
-    if (!livePainter || isDrawing || __mpxAgentPainting || !__mpxCanPaint()) return false;
+    if (!livePainter || __mpxHandBusy() || __mpxAgentPainting || !__mpxCanPaint()) return false;
     const state = __mpxLayerState(livePainter);
     __mpxRefreshLayerHistoryTip(livePainter);
     state.layers.find(layer => layer.id === state.active).pixels = null;
@@ -13863,7 +13876,7 @@ async function __mpxResizeTo(width) {
     }
     const livePainter = __mpxPainter();
     if (!livePainter) return { ok: false, reason: 'canvas-not-ready' };
-    if (isDrawing || __mpxAgentPainting || __mpxRestoringLayers) return { ok: false, reason: 'canvas-busy' };
+    if (__mpxHandBusy() || __mpxAgentPainting || __mpxRestoringLayers) return { ok: false, reason: 'canvas-busy' };
     __mpxResizeBusy = true;
     try {
         await _commitResize(target);
@@ -16488,11 +16501,15 @@ return {
           const refresh = async () => {
             const view = { ...frame, body: listHost };
             // Picking an existing project means "save over this one": take its name.
-            await showProjects(view, (item) => { input.value = item.name.replace(/\.cfs$/i, ''); overwrite = false; saveBtn.textContent = saveWord; input.focus(); });
+            await showProjects(view, (item) => { input.value = item.name.replace(/\.cfs$/i, ''); confirmed = null; saveBtn.textContent = saveWord; input.focus(); });
+            if (confirmed !== target()) saveBtn.textContent = saveWord;
           };
           frame.body.append(field, listHost);
           const saveWord = word('Save', '保存');
-          let overwrite = false;
+          // The file the user was told is taken, as folder and name: only a second press on
+          // that same file replaces it, not on another name or in another folder.
+          let confirmed = null;
+          const target = () => frame.folder.textContent + '\n' + input.value.trim();
           let busy = false;
           footButton(frame, word('Save elsewhere…', '存到别处…'), 'elsewhere', async () => {
             const done = await saveThroughDialog(bodyEl, {
@@ -16510,10 +16527,13 @@ return {
             frame.status.textContent = word('Saving…', '保存中…');
             try {
               const data = await blobToBase64(new Blob([await packed()]));
-              const reply = await projects({ action: 'save', name: input.value, data, overwrite });
+              const asked = target();
+              const reply = await projects({ action: 'save', name: input.value, data, overwrite: confirmed === asked });
               if (reply.reason === 'exists') {
                 // Said, and asked for again: a second press on the same name replaces it.
-                overwrite = true;
+                confirmed = asked;
+                // Typed on while the answer was coming: that answer is about another name.
+                if (target() !== asked) return;
                 saveBtn.textContent = word('Replace', '覆盖');
                 frame.status.textContent = word('{name} already exists. Press Replace to save over it, or change the name.', '已经有 {name} 了。点“覆盖”替换它，或者换个名字。').replace('{name}', reply.name);
               } else {
@@ -16528,7 +16548,7 @@ return {
               saveBtn.disabled = false;
             }
           }, true);
-          input.addEventListener('input', () => { overwrite = false; saveBtn.textContent = saveWord; frame.status.textContent = ''; });
+          input.addEventListener('input', () => { confirmed = null; saveBtn.textContent = saveWord; frame.status.textContent = ''; });
           input.addEventListener('keydown', (event) => { if (event.key === 'Enter') saveBtn.click(); });
           frame.onFolder = refresh;
           refresh();

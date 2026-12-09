@@ -573,10 +573,12 @@ async function listProjects(wantedDir) {
  * @param {unknown} wantedName - the name typed for it.
  * @param {Buffer} bytes - the packed project.
  * @param {boolean} overwrite - whether a file of that name may be replaced.
+ * @param {(from: string, to: string) => Promise<void>} replace - moves a file over another, waiting
+ *   out a reader that holds the old one open (the dialog reading thumbnails does).
  * @returns {Promise<{ dir: string, name: string, exists: boolean }>} `exists` is true when
  *   nothing was written because the name is taken.
  */
-async function saveProject(wantedDir, wantedName, bytes, overwrite) {
+async function saveProject(wantedDir, wantedName, bytes, overwrite, replace) {
   // Refuse anything that would not open again, before it replaces a file that does.
   await projectThumbnail(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length))
   const name = projectFileName(wantedName)
@@ -587,10 +589,27 @@ async function saveProject(wantedDir, wantedName, bytes, overwrite) {
     if (taken) return { dir, name, exists: true }
   }
   // Written beside it and moved over: a save that dies halfway leaves the old file whole.
-  const partial = file + '.part'
-  await writeFile(partial, bytes)
-  await rename(partial, file)
+  const partial = file + '.' + randomUUID().slice(0, 8) + '.part'
+  try {
+    await writeFile(partial, bytes)
+    await replace(partial, file)
+  } catch (error) {
+    await unlink(partial).catch(() => {})
+    throw error
+  }
   return { dir, name, exists: false }
+}
+
+/**
+ * A project file's name as the folder listing gave it: used as it is, so the file opened is
+ * the one shown, and only if it names a project file in that folder.
+ * @param {unknown} listed - the name from the listing.
+ * @returns {string} the same name.
+ */
+function listedProjectName(listed) {
+  if (typeof listed !== 'string' || !listed || listed !== basename(listed) || /[\\/:]/.test(listed) ||
+      !listed.toLowerCase().endsWith(PROJECT_FILE_SUFFIX)) throw new Error('not a project file in this folder')
+  return listed
 }
 
 /**
@@ -601,7 +620,7 @@ async function saveProject(wantedDir, wantedName, bytes, overwrite) {
  */
 async function readProject(wantedDir, wantedName) {
   const dir = await prepareFolder(wantedDir, PROJECT_DIR)
-  return readFile(join(dir, projectFileName(wantedName)))
+  return readFile(join(dir, listedProjectName(wantedName)))
 }
 
 /**
@@ -1352,9 +1371,18 @@ export function apply(ctx) {
     path: PROJECTS_PATH,
     handler: async (req, res) => {
       if (req.method !== 'POST') { json(res, 405, { ok: false, reason: 'method' }); return }
+      // Only the panel's own JSON calls: a page elsewhere cannot send this type unasked.
+      if (!String(req.headers['content-type'] || '').includes('application/json')) { json(res, 415, { ok: false, reason: 'content type' }); return }
+      let body
+      try {
+        body = await readBody(req, RECORD_BODY_BYTES)
+      } catch {
+        json(res, 413, { ok: false, reason: `the project is larger than ${Math.round(RECORD_BODY_BYTES / 1048576)} MB` })
+        return
+      }
       let payload
       try {
-        payload = JSON.parse((await readBody(req, RECORD_BODY_BYTES)).toString('utf8'))
+        payload = JSON.parse(body.toString('utf8'))
       } catch {
         json(res, 400, { ok: false, reason: 'bad-json' })
         return
@@ -1364,10 +1392,10 @@ export function apply(ctx) {
           json(res, 200, { ok: true, ...(await listProjects(payload.dir)) })
         } else if (payload?.action === 'thumbnail') {
           const dir = await prepareFolder(payload.dir, PROJECT_DIR)
-          json(res, 200, { ok: true, thumbnail: await projectThumbnailOf(join(dir, projectFileName(payload.name))) })
+          json(res, 200, { ok: true, thumbnail: await projectThumbnailOf(join(dir, listedProjectName(payload.name))) })
         } else if (payload?.action === 'save') {
           const bytes = typeof payload.data === 'string' ? Buffer.from(payload.data, 'base64') : Buffer.alloc(0)
-          const saved = await saveProject(payload.dir, payload.name, bytes, payload.overwrite === true)
+          const saved = await saveProject(payload.dir, payload.name, bytes, payload.overwrite === true, renameReplacing)
           json(res, saved.exists ? 409 : 200, { ok: !saved.exists, ...(saved.exists ? { reason: 'exists' } : {}), dir: saved.dir, name: saved.name })
         } else if (payload?.action === 'read') {
           json(res, 200, { ok: true, data: (await readProject(payload.dir, payload.name)).toString('base64') })
