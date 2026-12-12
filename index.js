@@ -198,8 +198,11 @@ export const name = 'chubby-fish-studio'
 /** The HTTP carrier hosts the canvas bridge; the rest is injected optionally. */
 export const inject = ['webServer']
 
+const NEW_CANVAS_HINT = 'New canvas: only when the user requests a fresh canvas, call canvas_draw with {"action":"new"}, review the warning, then repeat with {"action":"new","confirm":true}. This replaces all layers (undoable). "clear" empties one layer.'
+
 const CANVAS_PROMPT = [
   'The user has a pigment-mixing painting canvas: the 肥鱼画室 panel in the right sidebar. You can see it and paint on it through the same pigment pipeline the user paints with.',
+  NEW_CANVAS_HINT,
   'Three looks, by price: `canvas_glance` (the whole canvas as a thumbnail), `canvas_zoom` (one area enlarged), `canvas_look` (full size, when colour or an exact edge matters, or before advising on the painting). `canvas_state` gives facts without a picture and is not a look.',
   'You cannot paint blind: painting is refused until you have looked at the whole canvas this session, and again if it changed since that look (the user painted, undid, cleared, or the panel reloaded). After a refusal, look (a glance is enough), then paint; never retry it unchanged. Your own strokes need no new look, and a paint call already replies with a glance of the result, so never call `canvas_glance` right after one.',
   '`canvas_draw` takes strokes as path strings, about eight a call. `canvas_script` takes a short script, up to 60 strokes, and is the only way to paint circles, ellipses, arcs and polygons; one script can also change or add layers, set a selection, erase and choose its pictures. To change one part of what you painted (a mouth, one eye), erase that part and repaint it; undo takes back a whole call.',
@@ -2266,7 +2269,7 @@ export function apply(ctx) {
     }
     const drawTool = {
       name: 'canvas_draw',
-      description: 'Paint strokes on the user\'s canvas with real pigment, or undo / redo / clear / new. A stroke is a path, or a closed path filled; circles, ellipses, arcs and polygons are painted with canvas_script. Coordinates are canvas pixels, or fractions of the canvas when every value is within 0-1 (read those straight off a glance). About eight strokes a call: a long call that gets mangled costs the whole batch. One call is one undo step. Out-of-range values are clamped and the reply lists them; an unknown field refuses the call. Refused until you have looked at the canvas, and again if it changed since.',
+      description: NEW_CANVAS_HINT + ' Paint strokes with real pigment, undo or redo. A stroke is a path, or a closed path filled; circles, ellipses, arcs and polygons are painted with canvas_script. Coordinates are canvas pixels, or fractions of the canvas when every value is within 0-1 (read those straight off a glance). About eight strokes a call: a long call that gets mangled costs the whole batch. One call is one undo step. Out-of-range values are clamped and the reply lists them; an unknown field refuses the call. Refused until you have looked at the canvas, and again if it changed since.',
       parameters: {
         type: 'object',
         additionalProperties: false,
